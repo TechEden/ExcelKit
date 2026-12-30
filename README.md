@@ -1,13 +1,13 @@
-# ExcelKit · 本地 Excel 批处理工具（excel-tools）
+# ExcelKit · 本地 Excel 批处理工具
 
-[![CI](https://github.com/TechEden/excel-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/TechEden/excel-tools/actions/workflows/ci.yml)
+[![CI](https://github.com/TechEden/ExcelKit/actions/workflows/ci.yml/badge.svg)](https://github.com/TechEden/ExcelKit/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-1c7c55)
 ![Flask](https://img.shields.io/badge/Flask-2.x%2B-1c7c55)
 ![openpyxl](https://img.shields.io/badge/openpyxl-3.x%2B-1c7c55)
 
 一个本地运行的 Excel `.xlsx` 批处理工具，面向日常台账处理中的高频重复工作：把总表按部门、班组、责任人等字段拆成多个文件，也可以把文件夹里一批 Excel 合并成总表。
 
-> 源码已完整收录在本仓库（来自 `v1.0.0` Release 压缩包，并修复了便携构建脚本、补充了 `.gitignore`、冒烟测试、界面截图与 GitHub Actions CI）。历史版本与便携包见 [Releases](https://github.com/TechEden/excel-tools/releases)。
+> 源码已完整收录在本仓库（来自 `v1.0.0` Release 压缩包，并修复了便携构建脚本、补充了 `.gitignore`、冒烟测试、界面截图与 GitHub Actions CI）。历史版本与便携包见 [Releases](https://github.com/TechEden/ExcelKit/releases)。
 
 项目提供网页界面，用户可以上传文件或复用本地缓存，确认 Sheet、列名所在行、拆分字段、拆分值、输出列、公式保留策略、合并排序等设置，然后生成结果文件。核心目标是减少手工筛选、复制、粘贴、另存为，并让处理过程可见、可停止、可复用。
 
@@ -300,7 +300,7 @@ FLASK_HOST=127.0.0.1 FLASK_PORT=5001 FLASK_DEBUG=0 python app.py
 便携包解压后结构类似：
 
 ```text
-excel-tool-portable-uos-x64/
+excelkit-portable-uos-x64/
 ├── runtime/
 │   └── python/             # 内置 Python 运行环境
 ├── app/                    # 项目代码
@@ -327,10 +327,10 @@ excel-tool-portable-uos-x64/
 
 构建便携包需要在目标系统或兼容系统上准备一份可独立运行的 Python runtime。不同系统和 CPU 架构需要分别构建，例如：
 
-- `excel-tool-portable-uos-x64.zip`
-- `excel-tool-portable-kylin-x64.zip`
-- `excel-tool-portable-linux-arm64.zip`
-- `excel-tool-portable-macos-arm64.zip`
+- `excelkit-portable-uos-x64.zip`
+- `excelkit-portable-kylin-x64.zip`
+- `excelkit-portable-linux-arm64.zip`
+- `excelkit-portable-macos-arm64.zip`
 
 构建命令示例：
 
@@ -343,14 +343,14 @@ PLATFORM_TAG=uos-x64 \
 构建脚本会生成：
 
 ```text
-dist/excel-tool-portable-uos-x64/
+dist/excelkit-portable-uos-x64/
 ```
 
 确认可运行后，可压缩并上传到 GitHub Releases：
 
 ```bash
 cd dist
-zip -r excel-tool-portable-uos-x64.zip excel-tool-portable-uos-x64
+zip -r excelkit-portable-uos-x64.zip excelkit-portable-uos-x64
 ```
 
 关键参数说明：
@@ -446,7 +446,7 @@ CI 配置在 `.github/workflows/ci.yml`：每次 push / PR 在 Python 3.9、3.11
 
 ## 仓库整理记录
 
-- **源码入库**：此前仓库只有 README，源码仅存在于 `v1.0.0` Release 的 `excel-tools.zip`；现已将完整源码整理进仓库根目录，可直接 `git clone` 后启动。
+- **源码入库**：此前仓库只有 README，源码仅存在于 `v1.0.0` Release 的 v1.0.0 Release 压缩包；现已将完整源码整理进仓库根目录，可直接 `git clone` 后启动。
 - **新增文件**：`.gitignore`（排除运行时 `uploads/`、`output/`、`logs/`、`configs/split/*.json`、授权使用记录、虚拟环境等）、`tests/test_smoke.py`、`.github/workflows/ci.yml`、`docs/` 界面截图。
 - **修复便携构建**：`scripts/build_portable.sh` 原先复制了并不存在的 `config_store/` 目录，且没有把 `license/public_key.pem` 放进便携包，已修复；便携启动模板与 `README_PORTABLE.md` 同步更新。
 - **文档同步**：目录结构与代码结构说明改为与仓库实际文件一致，并补充测试与 CI 说明。

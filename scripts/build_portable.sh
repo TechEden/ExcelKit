@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="${APP_NAME:-excel-tool-portable}"
+APP_NAME="${APP_NAME:-excelkit-portable}"
 PLATFORM_TAG="${PLATFORM_TAG:-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)}"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 TARGET_DIR="$DIST_DIR/${APP_NAME}-${PLATFORM_TAG}"

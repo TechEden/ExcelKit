@@ -9,7 +9,7 @@ to the source repository.
 Expected release layout:
 
 ```text
-excel-tool-portable-<platform>/
+excelkit-portable-<platform>/
 ├── runtime/
 │   └── python/
 ├── app/
