@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 运行时数据（本地处理，不提交用户数据与运行结果）
+uploads/
+output/
+logs/
+data/
+dist/
+configs/split/*.json
+configs/split/*.json.tmp
+*.log
+
+# 授权与使用记录（仅提交 license/public_key.pem）
+license/license.json
+license/usage_state.json
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,6 +1,13 @@
-# Excel 批处理工具-excel-tools
+# ExcelKit · 本地 Excel 批处理工具（excel-tools）
+
+[![CI](https://github.com/TechEden/excel-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/TechEden/excel-tools/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.9%2B-1c7c55)
+![Flask](https://img.shields.io/badge/Flask-2.x%2B-1c7c55)
+![openpyxl](https://img.shields.io/badge/openpyxl-3.x%2B-1c7c55)
 
 一个本地运行的 Excel `.xlsx` 批处理工具，面向日常台账处理中的高频重复工作：把总表按部门、班组、责任人等字段拆成多个文件，也可以把文件夹里一批 Excel 合并成总表。
+
+> 源码已完整收录在本仓库（来自 `v1.0.0` Release 压缩包，并修复了便携构建脚本、补充了 `.gitignore`、冒烟测试、界面截图与 GitHub Actions CI）。历史版本与便携包见 [Releases](https://github.com/TechEden/excel-tools/releases)。
 
 项目提供网页界面，用户可以上传文件或复用本地缓存，确认 Sheet、列名所在行、拆分字段、拆分值、输出列、公式保留策略、合并排序等设置，然后生成结果文件。核心目标是减少手工筛选、复制、粘贴、另存为，并让处理过程可见、可停止、可复用。
 
@@ -17,6 +24,12 @@
 - 运行结果、错误提示、进度和预计剩余时间尽量可见，减少“程序卡住了还是还在处理”的不确定感。
 
 项目并不追求替代专业 BI 或 ETL 平台，而是聚焦“日常 Excel 批处理”这一类高频、刚需、可标准化的办公流程，让用户在安全受控的本地环境中完成快捷处理。
+
+## 界面预览
+
+| 首页 | 拆分 | 合并 |
+| --- | --- | --- |
+| ![首页](docs/screenshot-home.png) | ![拆分](docs/screenshot-split.png) | ![合并](docs/screenshot-merge.png) |
 
 ## 适用场景
 
@@ -354,44 +367,64 @@ zip -r excel-tool-portable-uos-x64.zip excel-tool-portable-uos-x64
 ```text
 .
 ├── app.py                  # Flask 启动入口
-├── core.py                 # 应用实例、公共状态和通用处理函数
+├── core.py                 # 应用实例、公共状态与核心 Excel 处理 / 任务函数
 ├── requirements.txt        # Python 依赖
 ├── README.md               # 使用说明
 ├── scripts/                # 本机启动脚本和便携包构建脚本
 ├── packaging/
 │   └── portable/           # 绿色便携包启动模板和说明
-├── configs/
-│   └── split/              # 拆分配置文件
-├── config_store/           # 配置文件读写相关模块
-├── excel_utils/            # Excel 文件、样式、列名等工具函数出口
-├── routes/                 # Flask Blueprint 路由模块
-├── services/               # 任务状态和业务服务模块
+├── excel_utils/
+│   └── workbook.py         # Excel 读取、样式兼容、文件名清洗等工具出口
+├── routes/                 # Flask Blueprint 路由
+│   ├── main.py             # 首页 / 拆分页 / 合并页
+│   ├── config.py           # 上传、缓存、Sheet 数据、预览、统计、授权、日志、配置
+│   ├── split.py            # 按分类拆分、固定行数拆分、下载
+│   ├── merge.py            # 合并来源扫描、Sheet 分析、合并任务
+│   └── advanced.py         # 多 Sheet 拆分等增强接口
+├── services/
+│   └── jobs.py             # 任务状态读写出口
 ├── templates/
 │   ├── home.html           # 首页
 │   └── index.html          # 拆分和合并页面
 ├── static/
 │   ├── css/                # 页面样式
-│   └── js/                 # JavaScript 脚本
+│   ├── js/                 # JavaScript 脚本
+│   └── favicon.svg
 ├── license/
 │   └── public_key.pem      # 授权公钥（用于验证授权文件签名）
-├── uploads/                # 上传文件和本地缓存
-├── logs/                   # 运行日志
-└── output/                 # 拆分结果输出目录
+├── tests/
+│   └── test_smoke.py       # 冒烟测试（上传 / 拆分 / 合并 / 授权状态）
+├── docs/                   # 界面截图
+├── .github/workflows/ci.yml# GitHub Actions CI
+├── uploads/                # 运行时上传缓存（不提交）
+├── output/                 # 运行时输出目录（不提交）
+├── logs/                   # 运行时日志目录（不提交）
+└── configs/split/          # 运行时拆分配置目录（不提交）
 ```
 
-`uploads/`、`output/`、`dist/`、便携运行环境、本地配置 JSON、临时 Excel 文件和 IDE 文件已通过 `.gitignore` 排除，上传 GitHub 前不应提交用户数据、运行结果、内置 Python runtime 或个人环境信息。
+`uploads/`、`output/`、`logs/`、`configs/split/*.json`、`license/license.json`、`license/usage_state.json`、`dist/`、`.venv/`、便携运行环境、临时 Excel 文件和 IDE 文件已通过 `.gitignore` 排除；仓库只提交源码、授权公钥、测试、文档与界面截图，不提交用户数据、运行结果、内置 Python runtime 或个人环境信息。
 
 ## 代码结构
 
-项目已按后续扩展方向拆分为轻量模块：
+项目按功能拆分为轻量模块，接口地址保持不变：
 
-- `routes/`：按功能拆分接口，包括首页、配置、拆分、合并和多 Sheet 拆分。
-- `services/`：放置任务状态、进度和业务服务出口，后续可继续承接更完整的业务流程。
-- `excel_utils/`：放置 Excel 读取、样式兼容、文件名清洗、Sheet 名处理等工具函数出口。
-- `config_store/`：放置本地配置读写、配置摘要和配置路径管理出口。
-- `core.py`：保留公共依赖、应用实例和当前复用较多的 Excel 处理函数，便于在不破坏现有功能的前提下逐步迁移。
+- `routes/`：按功能拆分接口——`main.py`（页面）、`config.py`（上传 / 缓存 / 预览 / 统计 / 授权 / 日志 / 配置）、`split.py`（分类拆分与固定行数拆分）、`merge.py`（多表合并）、`advanced.py`（多 Sheet 拆分等增强接口）。
+- `services/jobs.py`：任务状态、进度与取消标记的读写出口。
+- `excel_utils/workbook.py`：Excel 读取、样式兼容、文件名清洗、Sheet 名处理等工具函数出口。
+- `core.py`：公共依赖、应用实例、授权校验、Excel 处理与后台任务的核心实现；后续可继续把内部实现逐步迁移到 `services/` 与 `excel_utils/`。
 
-这次拆分以“保持现有功能稳定”为优先目标，接口地址保持不变。后续继续扩展时，可以逐步把 `core.py` 中的函数迁移到 `services/`、`excel_utils/` 和 `config_store/` 内部实现中。
+## 测试
+
+测试使用 Python 标准库 `unittest`，运行时会把 `APP_DATA_DIR` 指向临时目录，不会改动仓库目录或生成用户数据：
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+`tests/test_smoke.py` 覆盖：首页 / 拆分 / 合并页面可访问、授权状态接口（体验授权）、非法上传拦截、按分类拆分、固定行数拆分（异步任务）、多表合并（异步任务）。
+
+CI 配置在 `.github/workflows/ci.yml`：每次 push / PR 在 Python 3.9、3.11、3.12 上执行语法检查与冒烟测试。
 
 ## 文件格式说明
 
@@ -410,6 +443,13 @@ zip -r excel-tool-portable-uos-x64.zip excel-tool-portable-uos-x64
 - 需要把多份 Excel 台账按 Sheet 分别汇总的业务人员
 - 希望在本地完成 Excel 批处理、不想把文件上传到在线平台的用户
 - 需要一个简单可改造的 Flask + openpyxl 示例项目的开发者
+
+## 仓库整理记录
+
+- **源码入库**：此前仓库只有 README，源码仅存在于 `v1.0.0` Release 的 `excel-tools.zip`；现已将完整源码整理进仓库根目录，可直接 `git clone` 后启动。
+- **新增文件**：`.gitignore`（排除运行时 `uploads/`、`output/`、`logs/`、`configs/split/*.json`、授权使用记录、虚拟环境等）、`tests/test_smoke.py`、`.github/workflows/ci.yml`、`docs/` 界面截图。
+- **修复便携构建**：`scripts/build_portable.sh` 原先复制了并不存在的 `config_store/` 目录，且没有把 `license/public_key.pem` 放进便携包，已修复；便携启动模板与 `README_PORTABLE.md` 同步更新。
+- **文档同步**：目录结构与代码结构说明改为与仓库实际文件一致，并补充测试与 CI 说明。
 
 ## 注意事项
 

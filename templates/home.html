@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Excel 批处理工具</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}?v=home-refined-compact-260709">
+</head>
+<body>
+    <header class="home-nav">
+        <a class="brand" href="/" aria-label="返回首页">
+            <span class="brand-mark">X</span>
+            <span>ExcelKit 本地批处理</span>
+        </a>
+        <nav class="nav-links" aria-label="功能入口">
+            <a href="/split">拆分</a>
+            <a href="/merge">合并</a>
+        </nav>
+    </header>
+
+    <main class="home-shell">
+        <section class="hero-section" aria-labelledby="heroTitle">
+            <div class="hero-copy">
+                <div class="hero-kicker">LOCAL EXCEL WORKBENCH</div>
+                <h1 id="heroTitle">
+                    <span class="hero-gradient">拆分、合并、复用配置</span>
+                    <span>都在本机完成</span>
+                </h1>
+                <p class="hero-lead">把 Excel 拆分、多表合并、表头识别、公式策略和运行日志集中到一个本地工作台里，减少重复筛选、复制和另存为。</p>
+                <div class="hero-actions">
+                    <a class="primary-action" href="/split">开始拆分</a>
+                    <a class="secondary-action" href="/merge">开始合并</a>
+                </div>
+                <div class="hero-tags" aria-label="能力说明">
+                    <span><b>01</b> 本地缓存</span>
+                    <span><b>02</b> 轻量配置</span>
+                    <span><b>03</b> 增强授权</span>
+                    <span><b>04</b> 运行日志</span>
+                </div>
+            </div>
+
+            <div class="hero-visual" aria-hidden="true">
+                <div class="visual-orbit orbit-one"></div>
+                <div class="visual-orbit orbit-two"></div>
+                <div class="floating-panel panel-code">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </div>
+                <div class="floating-panel panel-chart">
+                    <i></i>
+                    <i></i>
+                    <i></i>
+                </div>
+                <div class="excel-cube">
+                    <div class="cube-top">XLSX</div>
+                    <div class="cube-face">ExcelKit</div>
+                </div>
+                <div class="cube-base"></div>
+                <div class="visual-card card-left">
+                    <strong>基础功能</strong>
+                    <span>拆分合并直接使用</span>
+                </div>
+                <div class="visual-card card-right">
+                    <strong>增强可选</strong>
+                    <span>公式和别名按需启用</span>
+                </div>
+            </div>
+        </section>
+
+        <section class="feature-strip" aria-label="主要特点">
+            <article>
+                <span>表格拆分</span>
+                <h2>单 Sheet / 多 Sheet</h2>
+                <p>按字段、分类或固定行数拆分，输出命名和归档方式都可配置。</p>
+            </article>
+            <article>
+                <span>多表合并</span>
+                <h2>批量汇总</h2>
+                <p>从文件夹或 ZIP 读取多个 .xlsx，按 Sheet、表头和排序规则生成总表。</p>
+            </article>
+            <article>
+                <span>授权增强</span>
+                <h2>高级项清晰可控</h2>
+                <p>保留公式、保留其他 Sheet、字段别名等增强项会明确提示后再使用。</p>
+            </article>
+            <article>
+                <span>本地排障</span>
+                <h2>日志可下载</h2>
+                <p>上传、读取、拆分、合并的关键状态会写入本地日志，便于定位问题。</p>
+            </article>
+        </section>
+
+    </main>
+</body>
+</html>
