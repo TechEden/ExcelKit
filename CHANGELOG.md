@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027-01-02] v2.0.0 - 源码同步、一键体检与二维码支持
+
+### 主要变化
+
+- 仓库源码与本地开发版完全对齐：性能优化（v1.3.0 的 `iter_rows()` 批量读取）、样式兼容与界面更新。
+- 新增 `_check_env.py` 与「体检工具」一键自检入口、`start.sh` 一键启动脚本。
+- 发布包与 README 加入开发者微信二维码，便于发送机器码申请正式授权。
+- 明确体验额度为 8 次/月（与 `DEFAULT_TRIAL_LIMIT` 一致）。
+- 补齐 `.gitignore` 安全边界：排除签名私钥、授权使用记录、日志与业务数据，仅保留授权公钥。
+
+---
+
 All notable changes to this project will be documented in this file.
 
 ## [2026-07-22] v1.3.0 - 性能大幅提升 & 样式优化
