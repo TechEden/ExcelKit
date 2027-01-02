@@ -234,7 +234,8 @@ def upload_file():
         metadata = build_file_metadata(filepath, session_id, stored_filename)
     except Exception as exc:
         log_exception('上传后解析 Excel 元数据失败', session_id=session_id, filename=stored_filename, error=str(exc))
-        raise
+        os.remove(filepath)
+        return jsonify({'error': f'文件解析失败：{exc}'}), 500
     log_event(
         '上传并解析 Excel 完成',
         session_id=session_id,
@@ -268,8 +269,8 @@ def sheet_data():
         wb = None
         wb_values = None
         try:
-            wb = load_workbook(filepath, read_only=True, data_only=False, keep_links=False)
-            wb_values = load_workbook(filepath, read_only=True, data_only=True, keep_links=False)
+            wb, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=False, keep_links=False)
+            wb_values, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=True, keep_links=False)
 
             ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
             ws_values = wb_values[ws.title] if ws.title in wb_values.sheetnames else wb_values.active
@@ -323,10 +324,8 @@ def sheet_data():
                                     value_sets[col].add(str(cell_value))
                 column_values = {col: sorted(values) for col, values in value_sets.items()}
         finally:
-            if wb is not None:
-                wb.close()
-            if wb_values is not None:
-                wb_values.close()
+            close_workbook_safely(wb)
+            close_workbook_safely(wb_values)
 
         response = {
             'headers': headers,
@@ -367,8 +366,8 @@ def preview():
             return jsonify({'error': '找不到Excel文件'}), 400
 
         filepath = resolve_upload_filepath(upload_path, excel_file)
-        wb = load_workbook(filepath, read_only=True, data_only=False, keep_links=False)
-        wb_values = load_workbook(filepath, read_only=True, data_only=True, keep_links=False)
+        wb, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=False, keep_links=False)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=True, keep_links=False)
         ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
         ws_values = wb_values[ws.title] if ws.title in wb_values.sheetnames else wb_values.active
 
@@ -442,8 +441,8 @@ def stats():
 
         filepath = resolve_upload_filepath(upload_path, excel_file)
         sample_limit = max(200, min(int(data.get('sample_limit') or 5000), 20000))
-        wb = load_workbook(filepath, read_only=True, data_only=False, keep_links=False)
-        wb_values = load_workbook(filepath, read_only=True, data_only=True, keep_links=False)
+        wb, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=False, keep_links=False)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=True, keep_links=False)
         ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
         ws_values = wb_values[ws.title] if ws.title in wb_values.sheetnames else wb_values.active
 
@@ -557,7 +556,5 @@ def stats():
         print(traceback.format_exc())
         return jsonify({'error': str(e)}), 500
     finally:
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)

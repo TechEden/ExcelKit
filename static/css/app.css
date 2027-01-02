@@ -1420,9 +1420,9 @@ body[data-tool-mode="merge"] .tool-card {
     box-shadow: 0 0 0 3px rgba(99,102,241,0.1);
 }
 .header-row-control {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 8px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
 }
 .header-row-control .hidden {
     display: none;
@@ -1431,6 +1431,18 @@ body[data-tool-mode="merge"] .tool-card {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px;
+    flex: 1;
+}
+#headerRowsCustom {
+    width: 80px;
+    height: 42px;
+    padding: 0 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    font-size: 14px;
+    color: #334155;
+    text-align: center;
+    flex: 0 0 auto;
 }
 .header-row-btn {
     min-height: 58px;
@@ -1568,7 +1580,7 @@ body[data-tool-mode="merge"] .tool-card {
 }
 .form-row .form-group { flex: 1; }
 .header-status-row {
-    align-items: flex-start;
+    align-items: stretch;
 }
 .header-status-row .form-group {
     padding: 12px;
@@ -1579,6 +1591,34 @@ body[data-tool-mode="merge"] .tool-card {
 }
 .header-status-row .header-status-group {
     flex: 1.55;
+}
+.header-status-group .header-status-label-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+.header-status-group .header-status-label-row label {
+    margin-bottom: 0;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+.header-status-group .header-status-label-row .cache-field-hint {
+    flex: 1;
+    margin-bottom: 0;
+}
+.header-status-group .header-row-inline {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+}
+.header-status-group .header-row-inline .cache-field-hint {
+    flex: 0 0 auto;
+    margin-bottom: 0;
+}
+.header-status-group .header-row-inline .header-row-control {
+    flex: 1;
 }
 .header-status-group .cache-field-hint {
     margin-bottom: 8px;
@@ -4164,7 +4204,7 @@ h3 {
     box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
 }
 .form-row.header-status-row {
-    align-items: flex-start;
+    align-items: stretch;
 }
 .header-status-row .form-group {
     padding: 10px 12px;

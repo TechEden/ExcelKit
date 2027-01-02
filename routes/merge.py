@@ -5,6 +5,37 @@ bp = Blueprint('merge', __name__)
 
 @bp.route('/merge/select-folder', methods=['POST'])
 def select_merge_folder():
+    def has_display_environment():
+        if os.environ.get('DISPLAY'):
+            return True
+        if os.environ.get('WAYLAND_DISPLAY'):
+            return True
+        if os.environ.get('XDG_RUNTIME_DIR'):
+            return True
+        current_system = platform.system().lower()
+        if current_system == 'darwin':
+            try:
+                result = subprocess.run(
+                    ['pgrep', '-x', 'Finder'],
+                    capture_output=True,
+                    timeout=5
+                )
+                return result.returncode == 0
+            except Exception:
+                return True
+        elif current_system == 'windows':
+            try:
+                result = subprocess.run(
+                    ['tasklist', '/FI', 'IMAGENAME eq explorer.exe', '/NH'],
+                    capture_output=True,
+                    text=True,
+                    timeout=5
+                )
+                return 'explorer.exe' in result.stdout
+            except Exception:
+                return True
+        return False
+
     def choose_source_with_osascript():
         import subprocess
         script = '''
@@ -51,6 +82,12 @@ end if
 
     try:
         import platform
+
+        if not has_display_environment():
+            return jsonify({
+                'error': '当前环境不支持图形界面文件选择',
+                'message': '请手动输入文件夹或 ZIP 路径。此功能仅在本地桌面环境中可用。'
+            }), 400
 
         errors = []
         source_path = ''
@@ -111,6 +148,63 @@ def scan_merge_folder():
 
 
 
+def analyze_single_file(file_info):
+    wb = None
+    wb_values = None
+    result = {
+        'sheet_names': [],
+        'sheet_headers': {},
+        'sheet_columns': {},
+        'warnings': []
+    }
+    try:
+        wb, repaired_styles = load_workbook_with_style_fallback(file_info['path'], data_only=False, read_only=True, keep_links=False)
+        wb_values, repaired_value_styles = load_workbook_with_style_fallback(file_info['path'], data_only=True, read_only=True, keep_links=False)
+        if repaired_styles or repaired_value_styles:
+            result['warnings'].append({
+                'filename': file_info['filename'],
+                'warning': '文件样式表不兼容，已临时去除样式后读取 Sheet 和表头。'
+            })
+        for sheet_name in wb.sheetnames:
+            result['sheet_names'].append(sheet_name)
+            try:
+                ws = wb[sheet_name]
+                ws_values = wb_values[sheet_name]
+                header_start_row, header_end_row = detect_merge_header_range(ws, ws_values)
+                result['sheet_headers'][sheet_name] = {
+                    'filename': file_info['filename'],
+                    'header_start_row': header_start_row,
+                    'header_end_row': header_end_row,
+                    'header_rows': header_end_row
+                }
+                result['sheet_columns'][sheet_name] = get_merge_sort_columns(ws, ws_values, header_start_row, header_end_row)
+            except Exception as sheet_error:
+                result['sheet_headers'][sheet_name] = {
+                    'filename': file_info['filename'],
+                    'error': str(sheet_error)
+                }
+    except Exception as file_error:
+        fallback_sheet_names = read_xlsx_sheet_names_from_archive(file_info['path'])
+        for sheet_name in fallback_sheet_names:
+            result['sheet_names'].append(sheet_name)
+            result['sheet_headers'][sheet_name] = {
+                'filename': file_info['filename'],
+                'header_start_row': 1,
+                'header_end_row': 1,
+                'header_rows': 1,
+                'warning': '仅读取到 Sheet 名，表头范围请手动确认。'
+            }
+        result['warnings'].append({
+            'filename': file_info['filename'],
+            'error': f'文件内容读取失败：{file_error}',
+            'fallback_sheet_names': fallback_sheet_names
+        })
+    finally:
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
+    return result
+
+
 @bp.route('/merge/analyze-folder-sheets', methods=['POST'])
 def analyze_merge_folder_sheets():
     data = request.get_json() or {}
@@ -137,57 +231,45 @@ def analyze_merge_folder_sheets():
     sheet_headers = {}
     sheet_columns = {}
     analysis_warnings = []
-    for file_info in files:
-        wb = None
-        wb_values = None
-        try:
-            wb, repaired_styles = load_workbook_with_style_fallback(file_info['path'], data_only=False, read_only=True, keep_links=False)
-            wb_values, repaired_value_styles = load_workbook_with_style_fallback(file_info['path'], data_only=True, read_only=True, keep_links=False)
-            if repaired_styles or repaired_value_styles:
-                analysis_warnings.append({
-                    'filename': file_info['filename'],
-                    'warning': '文件样式表不兼容，已临时去除样式后读取 Sheet 和表头。'
-                })
-            for sheet_name in wb.sheetnames:
-                if sheet_name not in sheet_names:
-                    sheet_names.append(sheet_name)
+    sheet_names_set = set()
+
+    if len(files) > 1:
+        import concurrent.futures
+        max_workers = min(len(files), 4)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(analyze_single_file, file_info): file_info for file_info in files}
+            for future in concurrent.futures.as_completed(futures):
                 try:
-                    ws = wb[sheet_name]
-                    ws_values = wb_values[sheet_name]
-                    header_start_row, header_end_row = detect_merge_header_range(ws, ws_values)
-                    sheet_headers.setdefault(sheet_name, []).append({
-                        'filename': file_info['filename'],
-                        'header_start_row': header_start_row,
-                        'header_end_row': header_end_row,
-                        'header_rows': header_end_row
+                    result = future.result()
+                    for sn in result['sheet_names']:
+                        if sn not in sheet_names_set:
+                            sheet_names.append(sn)
+                            sheet_names_set.add(sn)
+                    for sn, headers in result['sheet_headers'].items():
+                        sheet_headers.setdefault(sn, []).append(headers)
+                    for sn, columns in result['sheet_columns'].items():
+                        if sn not in sheet_columns:
+                            sheet_columns[sn] = columns
+                    analysis_warnings.extend(result['warnings'])
+                except Exception as exc:
+                    analysis_warnings.append({
+                        'filename': futures[future]['filename'],
+                        'error': f'并行分析失败：{exc}'
                     })
-                    if sheet_name not in sheet_columns:
-                        sheet_columns[sheet_name] = get_merge_sort_columns(ws, ws_values, header_start_row, header_end_row)
-                except Exception as sheet_error:
-                    sheet_headers.setdefault(sheet_name, []).append({
-                        'filename': file_info['filename'],
-                        'error': str(sheet_error)
-                    })
-        except Exception as file_error:
-            fallback_sheet_names = read_xlsx_sheet_names_from_archive(file_info['path'])
-            for sheet_name in fallback_sheet_names:
-                if sheet_name not in sheet_names:
-                    sheet_names.append(sheet_name)
-                sheet_headers.setdefault(sheet_name, []).append({
-                    'filename': file_info['filename'],
-                    'header_start_row': 1,
-                    'header_end_row': 1,
-                    'header_rows': 1,
-                    'warning': '仅读取到 Sheet 名，表头范围请手动确认。'
-                })
-            analysis_warnings.append({
-                'filename': file_info['filename'],
-                'error': f'文件内容读取失败：{file_error}',
-                'fallback_sheet_names': fallback_sheet_names
-            })
-        finally:
-            close_workbook_safely(wb)
-            close_workbook_safely(wb_values)
+    else:
+        for file_info in files:
+            result = analyze_single_file(file_info)
+            for sn in result['sheet_names']:
+                if sn not in sheet_names_set:
+                    sheet_names.append(sn)
+                    sheet_names_set.add(sn)
+            for sn, headers in result['sheet_headers'].items():
+                sheet_headers.setdefault(sn, []).append(headers)
+            for sn, columns in result['sheet_columns'].items():
+                if sn not in sheet_columns:
+                    sheet_columns[sn] = columns
+            analysis_warnings.extend(result['warnings'])
+
     cleanup_merge_source(temp_source)
 
     if not sheet_names:

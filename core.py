@@ -1,8 +1,7 @@
 from flask import Flask, render_template, request, jsonify, send_from_directory, g
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font
+from openpyxl.styles import Font, Alignment
 from openpyxl.utils import column_index_from_string, get_column_letter, range_boundaries
-from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 import logging
 from logging.handlers import RotatingFileHandler
 import base64
@@ -18,12 +17,27 @@ import json
 import time
 import traceback
 from datetime import datetime
+from statistics import median
 from itertools import zip_longest
 import re
 import zipfile
 import tempfile
 import xml.etree.ElementTree as ET
 from flask_cors import CORS
+
+from excel_utils import (
+    close_workbook_safely,
+    create_excel_copy_without_styles,
+    find_excel_file,
+    get_display_cell_value,
+    is_formula_value,
+    is_openpyxl_stylesheet_error,
+    is_valid_excel_filename,
+    load_workbook_with_style_fallback,
+    read_xlsx_sheet_names_from_archive,
+    sanitize_filename,
+    sanitize_sheet_title,
+)
 
 try:
     from cryptography.exceptions import InvalidSignature
@@ -66,8 +80,8 @@ LICENSE_USAGE_FILE = os.path.abspath(os.environ.get('APP_LICENSE_USAGE_FILE', os
 LICENSE_PUBLIC_KEY_FILE = os.path.abspath(os.environ.get('APP_LICENSE_PUBLIC_KEY_FILE', os.path.join(LICENSE_DIR, 'public_key.pem')))
 LICENSE_PUBLIC_KEY_TEXT = os.environ.get('APP_LICENSE_PUBLIC_KEY', '').strip()
 LICENSE_CHECK_ENABLED = True
-DEFAULT_TRIAL_LIMIT = 5
-TRIAL_LICENSE_SIGNATURE = 'c19wDGzbLilIpu7QCdleE0nujDJR1evxbZ07M/NpMdB0q6EkqWyGMZsMg7HDy+ZHcTjVksC62D8PxZOzBYk5AQ=='
+DEFAULT_TRIAL_LIMIT = 8
+TRIAL_LICENSE_SIGNATURE = 'mMkfD6j3VE38z+jHRImCWVtZuZoYoOccYiPmsnFECbPdt+8tmOCe+4pHdc0nPkQ/DCjy5boGwgIJl29BMyluCw=='
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(SPLIT_CONFIG_DIR, exist_ok=True)
@@ -84,6 +98,8 @@ LICENSE_SIGNATURE_ALG = 'Ed25519'
 MACHINE_FINGERPRINT_CACHE = None
 MERGE_FALLBACK_FONT_NAME = '宋体'
 MERGE_FALLBACK_FONT_SIZE = 9
+MERGE_FALLBACK_ALIGNMENT = Alignment(horizontal='center', vertical='center')
+MERGE_FALLBACK_ALIGNMENT_WRAP = Alignment(horizontal='center', vertical='center', wrap_text=True)
 ALLOWED_DOWNLOAD_DIRS = {os.path.abspath(OUTPUT_DIR)}
 ALLOWED_DOWNLOAD_DIRS_LOCK = threading.Lock()
 
@@ -592,7 +608,11 @@ def validate_license_data(license_data):
         return False, '授权文件内容无效'
 
     machine_code = get_machine_code()
-    if license_data.get('machine_code') != machine_code:
+    license_machine_code = normalize_license_text(license_data.get('machine_code'))
+    if not license_machine_code or license_machine_code == '*':
+        # 正式授权必须绑定单台电脑，不再接受“不限设备”的通配授权
+        return False, f'授权文件未绑定电脑，请按当前机器码重新签发授权。当前机器码：{machine_code}'
+    if license_machine_code != machine_code:
         return False, f'授权文件不属于当前电脑，当前机器码：{machine_code}'
 
     if normalize_license_text(license_data.get('license_version'), LICENSE_VERSION) != LICENSE_VERSION:
@@ -712,15 +732,17 @@ def get_license_status():
             status['message'] = '体验授权，基础功能免费使用'
         else:
             status['message'] = '体验授权签名验证失败，请重新获取完整安装包'
+            license_data = {}
     else:
         is_valid, message = validate_license_data(license_data)
         status['valid'] = is_valid
         status['message'] = message or '授权有效'
 
+    license_data = license_data or {}
     monthly_limit = parse_license_int(license_data.get('monthly_limit'), 0)
     try:
         usage_state = ensure_license_usage_state(license_data, persist=True)
-    except ValueError:
+    except Exception:
         usage_state = {}
     monthly_used = parse_license_int(usage_state.get('monthly_used'), 0)
     monthly_remaining = max(monthly_limit - monthly_used, 0)
@@ -903,31 +925,6 @@ def find_upload_path(session_id):
     return None
 
 
-def find_excel_file(upload_path):
-    if not upload_path:
-        return None
-    if os.path.isfile(upload_path):
-        return os.path.basename(upload_path)
-    if not os.path.isdir(upload_path):
-        return None
-
-    candidates = []
-    for filename in os.listdir(upload_path):
-        lower_name = filename.lower()
-        if not lower_name.endswith('.xlsx'):
-            continue
-        if filename.startswith(('.', '~$')) or filename.startswith('.~'):
-            continue
-        filepath = os.path.join(upload_path, filename)
-        if os.path.isfile(filepath) and zipfile.is_zipfile(filepath):
-            candidates.append(filename)
-
-    if candidates:
-        candidates.sort(key=lambda name: os.path.getmtime(os.path.join(upload_path, name)), reverse=True)
-        return candidates[0]
-    return None
-
-
 def resolve_upload_filepath(upload_path, excel_file=None):
     if upload_path and os.path.isfile(upload_path):
         filepath = os.path.abspath(upload_path)
@@ -942,122 +939,10 @@ def resolve_upload_filepath(upload_path, excel_file=None):
     return None
 
 
-def is_valid_excel_filename(filename):
-    lower_name = filename.lower()
-    if not lower_name.endswith('.xlsx'):
-        return False
-    if filename.startswith(('.', '~$')) or filename.startswith('.~'):
-        return False
-    if '..' in filename or '/' in filename or '\\' in filename:
-        return False
-    return True
-
-
 def is_path_within_directory(filepath, directory):
     filepath = os.path.abspath(filepath)
     directory = os.path.abspath(directory)
     return os.path.commonpath([directory, filepath]) == directory
-
-
-def is_openpyxl_stylesheet_error(exc):
-    message = str(exc)
-    return (
-        'openpyxl.styles.fills.Fill' in message
-        or 'Fill() takes no arguments' in message
-        or ('expected <class' in message and 'openpyxl.styles' in message)
-        or isinstance(exc, IndexError) and message == 'list index out of range'
-    )
-
-
-def create_excel_copy_without_styles(filepath):
-    temp_file = tempfile.NamedTemporaryFile(prefix='xlsx_no_styles_', suffix='.xlsx', delete=False)
-    temp_path = temp_file.name
-    temp_file.close()
-    try:
-        with zipfile.ZipFile(filepath, 'r') as src_zip, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as dst_zip:
-            for item in src_zip.infolist():
-                if item.filename == 'xl/styles.xml':
-                    continue
-                data = src_zip.read(item.filename)
-                if item.filename.startswith('xl/worksheets/') and item.filename.endswith('.xml'):
-                    data = re.sub(br'\s+s="\d+"', b'', data)
-                    data = re.sub(br'\s+style="\d+"', b'', data)
-                    data = re.sub(br'\s+customFormat="1"', b'', data)
-                dst_zip.writestr(item, data)
-        return temp_path
-    except Exception:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise
-
-
-def validate_workbook_readable(wb):
-    for ws in wb.worksheets:
-        _ = ws.max_row
-        _ = ws.max_column
-        if ws.max_row and ws.max_column:
-            _ = ws.cell(1, 1).value
-
-
-def load_workbook_with_style_fallback(filepath, data_only=False, read_only=False, keep_links=True):
-    wb = None
-    try:
-        wb = load_workbook(filepath, data_only=data_only, read_only=read_only, keep_links=keep_links)
-        validate_workbook_readable(wb)
-        return wb, False
-    except Exception as exc:
-        close_workbook_safely(wb)
-        if not is_openpyxl_stylesheet_error(exc):
-            raise
-        repaired_path = create_excel_copy_without_styles(filepath)
-        try:
-            wb = load_workbook(repaired_path, data_only=data_only, read_only=read_only, keep_links=keep_links)
-            validate_workbook_readable(wb)
-            setattr(wb, '_temporary_repaired_path', repaired_path)
-            return wb, True
-        except Exception:
-            try:
-                os.remove(repaired_path)
-            except OSError:
-                pass
-            raise
-
-
-def close_workbook_safely(wb):
-    if not wb:
-        return
-    repaired_path = getattr(wb, '_temporary_repaired_path', None)
-    try:
-        wb.close()
-    finally:
-        if repaired_path:
-            try:
-                os.remove(repaired_path)
-            except OSError:
-                pass
-
-
-def read_xlsx_sheet_names_from_archive(filepath):
-    try:
-        with zipfile.ZipFile(filepath, 'r') as archive:
-            workbook_xml = archive.read('xl/workbook.xml')
-    except Exception:
-        return []
-
-    try:
-        root = ET.fromstring(workbook_xml)
-    except ET.ParseError:
-        return []
-
-    ns = {'main': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-    names = []
-    for sheet in root.findall('.//main:sheet', ns):
-        name = sheet.attrib.get('name')
-        if name:
-            names.append(name)
-    return names
 
 
 SPLIT_CONFIG_TYPES = {
@@ -1219,10 +1104,6 @@ def cleanup_merge_source(temp_source):
         temp_source.cleanup()
 
 
-def is_formula_value(value):
-    return isinstance(value, (ArrayFormula, DataTableFormula))
-
-
 def mark_workbook_for_formula_recalculation(wb):
     calc = getattr(wb, 'calculation', None)
     if not calc:
@@ -1233,12 +1114,6 @@ def mark_workbook_for_formula_recalculation(wb):
     calc.calcOnSave = True
     calc.calcCompleted = False
     calc.calcId = 0
-
-
-def get_display_cell_value(src_cell, value_cell):
-    if src_cell.data_type == 'f' or is_formula_value(src_cell.value):
-        return value_cell.value
-    return src_cell.value
 
 
 def is_empty_value(value):
@@ -1258,10 +1133,21 @@ def is_number_value(value):
 
 
 def get_display_row_values(ws, ws_values, row_idx):
-    return [
-        get_display_cell_value(ws.cell(row=row_idx, column=col), ws_values.cell(row=row_idx, column=col))
-        for col in range(1, ws.max_column + 1)
-    ]
+    max_col = ws.max_column
+    src_row = None
+    value_row = None
+    for row in ws.iter_rows(min_row=row_idx, max_row=row_idx, max_col=max_col, values_only=False):
+        src_row = list(row)
+    for row in ws_values.iter_rows(min_row=row_idx, max_row=row_idx, max_col=max_col, values_only=False):
+        value_row = list(row)
+    if src_row is None or value_row is None:
+        return []
+    result = []
+    for col_idx in range(max_col):
+        src_cell = src_row[col_idx] if col_idx < len(src_row) else None
+        value_cell = value_row[col_idx] if col_idx < len(value_row) else None
+        result.append(get_display_cell_value(src_cell, value_cell))
+    return result
 
 
 def get_display_row_values_from_rows(src_row, value_row, max_col):
@@ -1309,6 +1195,8 @@ def detect_header_rows_for_sheet(ws, ws_values, max_scan_rows=10):
     best_row = 1
     best_score = float('-inf')
     for row_idx in range(1, max_row + 1):
+        if row_idx not in profiles:
+            continue
         profile = profiles[row_idx]
         if profile['non_empty'] == 0:
             continue
@@ -1325,12 +1213,16 @@ def detect_header_rows_for_sheet(ws, ws_values, max_scan_rows=10):
 
         previous_sparse_rows = 0
         for prev_row in range(1, row_idx):
+            if prev_row not in profiles:
+                continue
             if profiles[prev_row]['non_empty'] <= max(1, profile['non_empty'] // 2):
                 previous_sparse_rows += 1
         score += min(previous_sparse_rows, 2) * 5
 
         next_rows = range(row_idx + 1, min(max_row, row_idx + 4) + 1)
         for next_row in next_rows:
+            if next_row not in profiles:
+                continue
             next_profile = profiles[next_row]
             if next_profile['non_empty'] >= max(1, profile['non_empty'] // 2):
                 score += 4
@@ -1365,8 +1257,8 @@ def build_file_metadata(filepath, session_id, filename):
         match = re.match(r'^(.+?)_\d{8}_\d{6}$', session_key)
         source_filename = match.group(1) if match else os.path.splitext(str(filename or ''))[0]
 
-    wb = load_workbook(filepath, read_only=True, data_only=False, keep_links=False)
-    wb_values = load_workbook(filepath, read_only=True, data_only=True, keep_links=False)
+    wb, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=False, keep_links=False)
+    wb_values, _ = load_workbook_with_style_fallback(filepath, read_only=True, data_only=True, keep_links=False)
     active_sheet = wb.active
     active_sheet_values = wb_values[active_sheet.title] if active_sheet.title in wb_values.sheetnames else wb_values.active
     active_sheet_title = active_sheet.title
@@ -1374,19 +1266,31 @@ def build_file_metadata(filepath, session_id, filename):
     active_header_rows = detected_header_rows.get(active_sheet_title, 1)
 
     headers = []
-    for col in range(1, active_sheet.max_column + 1):
-        cell_value = get_display_cell_value(active_sheet.cell(row=active_header_rows, column=col), active_sheet_values.cell(row=active_header_rows, column=col))
+    max_col = active_sheet.max_column
+    
+    src_header_row = None
+    for row in active_sheet.iter_rows(min_row=active_header_rows, max_row=active_header_rows, max_col=max_col, values_only=False):
+        src_header_row = list(row)
+    
+    value_header_row = None
+    for row in active_sheet_values.iter_rows(min_row=active_header_rows, max_row=active_header_rows, max_col=max_col, values_only=False):
+        value_header_row = list(row)
+    
+    for col_idx in range(max_col):
+        src_cell = src_header_row[col_idx] if src_header_row and col_idx < len(src_header_row) else None
+        value_cell = value_header_row[col_idx] if value_header_row and col_idx < len(value_header_row) else None
+        cell_value = get_display_cell_value(src_cell, value_cell)
         headers.append({
-            'column': col,
-            'letter': get_column_letter(col),
-            'value': cell_value if cell_value else f'列{col}'
+            'column': col_idx + 1,
+            'letter': get_column_letter(col_idx + 1),
+            'value': cell_value if cell_value else f'列{col_idx + 1}'
         })
 
     total_rows = active_sheet.max_row
     total_columns = active_sheet.max_column
     sheet_names = wb.sheetnames
-    wb.close()
-    wb_values.close()
+    close_workbook_safely(wb)
+    close_workbook_safely(wb_values)
 
     return {
         'session_id': session_id,
@@ -1437,6 +1341,16 @@ def format_profile_number(value):
 def update_split_job(job_id, **kwargs):
     with SPLIT_JOBS_LOCK:
         job = SPLIT_JOBS.setdefault(job_id, {})
+        stage = kwargs.get('stage')
+        if stage and stage != job.get('stage'):
+            old_stage = job.get('stage')
+            stage_start = job.get('stage_start_time')
+            if old_stage and stage_start:
+                stage_duration = time.time() - stage_start
+                stage_timings = job.get('stage_timings', {})
+                stage_timings[old_stage] = stage_timings.get(old_stage, 0) + stage_duration
+                kwargs['stage_timings'] = stage_timings
+            kwargs['stage_start_time'] = time.time()
         job.update(kwargs)
         job['updated_at'] = datetime.now().strftime('%H:%M:%S')
 
@@ -1446,6 +1360,16 @@ def update_merge_job(job_id, **kwargs):
         return
     with MERGE_JOBS_LOCK:
         job = MERGE_JOBS.setdefault(job_id, {})
+        stage = kwargs.get('stage')
+        if stage and stage != job.get('stage'):
+            old_stage = job.get('stage')
+            stage_start = job.get('stage_start_time')
+            if old_stage and stage_start:
+                stage_duration = time.time() - stage_start
+                stage_timings = job.get('stage_timings', {})
+                stage_timings[old_stage] = stage_timings.get(old_stage, 0) + stage_duration
+                kwargs['stage_timings'] = stage_timings
+            kwargs['stage_start_time'] = time.time()
         job.update(kwargs)
         job['updated_at'] = datetime.now().strftime('%H:%M:%S')
 
@@ -1523,7 +1447,7 @@ def run_split_job(job_id, data):
 
         ensure_split_not_cancelled(job_id)
         update_split_job(job_id, stage='正在读取Excel文件')
-        wb = load_workbook(filepath)
+        wb, _ = load_workbook_with_style_fallback(filepath)
         ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
         target_sheet_title = ws.title
         sheet_base_name = sanitize_filename(target_sheet_title)
@@ -1547,7 +1471,7 @@ def run_split_job(job_id, data):
             os.makedirs(archive_root, exist_ok=True)
             register_download_dir(archive_root)
 
-        wb_values = load_workbook(filepath, data_only=True)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, data_only=True)
         ws_group_values = wb_values[target_sheet_title] if target_sheet_title in wb_values.sheetnames else wb_values.active
         ws_values = ws
         if not preserve_formulas:
@@ -1564,122 +1488,160 @@ def run_split_job(job_id, data):
         ensure_split_not_cancelled(job_id)
         update_split_job(job_id, stage='正在统计拆分分组')
         groups = {}
-        for row in range(1 + header_rows, ws.max_row + 1):
-            cell_value = get_display_cell_value(ws.cell(row=row, column=split_column), ws_group_values.cell(row=row, column=split_column))
+        start_row = 1 + header_rows
+        end_row = ws.max_row
+        
+        src_rows = ws.iter_rows(min_row=start_row, max_row=end_row, min_col=split_column, max_col=split_column, values_only=False)
+        value_rows = ws_group_values.iter_rows(min_row=start_row, max_row=end_row, min_col=split_column, max_col=split_column, values_only=False)
+        
+        for row_idx, (src_cell, value_cell) in enumerate(zip(src_rows, value_rows), start_row):
+            cell_value = get_display_cell_value(src_cell[0], value_cell[0])
             if cell_value is not None:
                 key = str(cell_value)
                 if key not in groups:
                     groups[key] = []
-                groups[key].append(row)
+                groups[key].append(row_idx)
 
         if group_values:
             groups = {k: v for k, v in groups.items() if k in group_values}
 
         total_groups = len(groups)
-        update_split_job(job_id, stage=f'已找到 {total_groups} 个拆分分组', total=total_groups, processed=0, percent=0)
+        total_data_rows = sum(len(row_numbers) for row_numbers in groups.values())
+        update_split_job(job_id, stage=f'已找到 {total_groups} 个拆分分组，共 {total_data_rows} 行数据', total=total_data_rows, processed=0, percent=0)
+
+        def process_group(group_key, row_numbers):
+            ensure_split_not_cancelled(job_id)
+            try:
+                if keep_other_sheets:
+                    new_wb, _ = load_workbook_with_style_fallback(filepath)
+                    if target_sheet_title not in new_wb.sheetnames:
+                        close_workbook_safely(new_wb)
+                        raise ValueError(f'找不到Sheet: {target_sheet_title}')
+                    selected_keep_sheets = normalize_sheet_names(keep_sheet_names, new_wb.sheetnames, excluded_sheet_names=[target_sheet_title])
+                    if limit_keep_sheets:
+                        prune_workbook_sheets(new_wb, [target_sheet_title] + selected_keep_sheets)
+                    new_ws = new_wb[target_sheet_title]
+                    if new_ws.max_row:
+                        new_ws.delete_rows(1, new_ws.max_row)
+                    if new_ws.max_column:
+                        new_ws.delete_cols(1, new_ws.max_column)
+                else:
+                    new_wb = Workbook()
+                    new_ws = new_wb.active
+
+                new_ws.title = sanitize_sheet_title(group_key)
+
+                copy_selected_column_widths(ws, new_ws, output_columns)
+
+                for src_row in range(1, header_rows + 1):
+                    copy_selected_columns_row(ws, ws_values, new_ws, src_row, src_row, output_columns, preserve_formulas, formula_columns)
+
+                for idx, src_row in enumerate(row_numbers):
+                    if idx % 200 == 0:
+                        ensure_split_not_cancelled(job_id)
+                    dst_row = idx + header_rows + 1
+                    copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
+
+                copy_selected_merged_cells(ws, new_ws, output_columns)
+
+                for src_row in range(1, header_rows + 1):
+                    if ws.row_dimensions[src_row].height:
+                        new_ws.row_dimensions[src_row].height = ws.row_dimensions[src_row].height
+                for idx, src_row in enumerate(row_numbers):
+                    dst_row = idx + header_rows + 1
+                    if ws.row_dimensions[src_row].height:
+                        new_ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
+
+                file_output_path = common_output_path
+                if mode == 'by_category_time':
+                    file_output_path, _, _ = build_category_split_output_path(
+                        excel_base_name,
+                        default_folder,
+                        timestamp,
+                        output_base_dir,
+                        output_path_mode,
+                        split_category_name,
+                        category_archive_root_name,
+                        group_key
+                    )
+                    os.makedirs(file_output_path, exist_ok=True)
+                    register_download_dir(file_output_path)
+                output_filename = build_split_result_filename(target_sheet_title, group_key, file_suffix)
+                output_filepath = os.path.join(file_output_path, output_filename)
+
+                mark_workbook_for_formula_recalculation(new_wb)
+                new_wb.save(output_filepath)
+                close_workbook_safely(new_wb)
+
+                return {
+                    'filename': output_filename,
+                    'group_value': group_key,
+                    'row_count': len(row_numbers),
+                    'output_dir': file_output_path
+                }
+            except Exception as exc:
+                if 'new_wb' in locals():
+                    close_workbook_safely(new_wb)
+                raise
 
         results = []
-        for index, (group_key, row_numbers) in enumerate(groups.items(), 1):
-            ensure_split_not_cancelled(job_id)
-            update_split_job(
-                job_id,
-                stage=f'正在生成第 {index}/{total_groups} 个文件',
-                current_group=group_key,
-                current_rows=len(row_numbers),
-                processed=index - 1,
-                total=total_groups,
-                percent=round(((index - 1) / total_groups) * 100) if total_groups else 100
-            )
-
-            if keep_other_sheets:
+        if total_groups > 1 and not keep_other_sheets:
+            import concurrent.futures
+            max_workers = min(total_groups, 4)
+            processed_rows = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {executor.submit(process_group, group_key, row_numbers): (group_key, len(row_numbers)) for group_key, row_numbers in groups.items()}
+                for future in concurrent.futures.as_completed(futures):
+                    group_key, row_count = futures[future]
+                    try:
+                        result = future.result()
+                        processed_rows += row_count
+                        results.append(result)
+                        update_split_job(
+                            job_id,
+                            stage=f'已完成：{result["filename"]}',
+                            processed=processed_rows,
+                            total=total_data_rows,
+                            percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                        )
+                    except Exception as exc:
+                        processed_rows += row_count
+                        update_split_job(
+                            job_id,
+                            stage=f'处理失败：{group_key}',
+                            processed=processed_rows,
+                            total=total_data_rows,
+                            percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                        )
+                        raise
+        else:
+            processed_rows = 0
+            for index, (group_key, row_numbers) in enumerate(groups.items(), 1):
                 ensure_split_not_cancelled(job_id)
-                update_split_job(job_id, stage=f'正在复制原工作簿：{group_key}')
-                new_wb = load_workbook(filepath)
-                if target_sheet_title not in new_wb.sheetnames:
-                    new_wb.close()
-                    raise ValueError(f'找不到Sheet: {target_sheet_title}')
-                selected_keep_sheets = normalize_sheet_names(keep_sheet_names, new_wb.sheetnames, excluded_sheet_names=[target_sheet_title])
-                if limit_keep_sheets:
-                    prune_workbook_sheets(new_wb, [target_sheet_title] + selected_keep_sheets)
-                new_ws = new_wb[target_sheet_title]
-                if new_ws.max_row:
-                    new_ws.delete_rows(1, new_ws.max_row)
-                if new_ws.max_column:
-                    new_ws.delete_cols(1, new_ws.max_column)
-            else:
-                new_wb = Workbook()
-                new_ws = new_wb.active
-
-            new_ws.title = sanitize_sheet_title(group_key)
-
-            ensure_split_not_cancelled(job_id)
-            update_split_job(job_id, stage=f'正在写入表头：{group_key}')
-            copy_selected_column_widths(ws, new_ws, output_columns)
-
-            for src_row in range(1, header_rows + 1):
-                copy_selected_columns_row(ws, ws_values, new_ws, src_row, src_row, output_columns, preserve_formulas, formula_columns)
-
-            ensure_split_not_cancelled(job_id)
-            update_split_job(job_id, stage=f'正在写入数据：{group_key}')
-            for idx, src_row in enumerate(row_numbers):
-                if idx % 200 == 0:
-                    ensure_split_not_cancelled(job_id)
-                dst_row = idx + header_rows + 1
-                copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
-
-            ensure_split_not_cancelled(job_id)
-            update_split_job(job_id, stage=f'正在处理合并单元格和行高：{group_key}')
-            copy_selected_merged_cells(ws, new_ws, output_columns)
-
-            for src_row in range(1, header_rows + 1):
-                if ws.row_dimensions[src_row].height:
-                    new_ws.row_dimensions[src_row].height = ws.row_dimensions[src_row].height
-            for idx, src_row in enumerate(row_numbers):
-                dst_row = idx + header_rows + 1
-                if ws.row_dimensions[src_row].height:
-                    new_ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
-
-            file_output_path = common_output_path
-            if mode == 'by_category_time':
-                file_output_path, _, _ = build_category_split_output_path(
-                    excel_base_name,
-                    default_folder,
-                    timestamp,
-                    output_base_dir,
-                    output_path_mode,
-                    split_category_name,
-                    category_archive_root_name,
-                    group_key
+                update_split_job(
+                    job_id,
+                    stage=f'正在生成第 {index}/{total_groups} 个文件',
+                    current_group=group_key,
+                    current_rows=len(row_numbers),
+                    processed=processed_rows,
+                    total=total_data_rows,
+                    percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
                 )
-                os.makedirs(file_output_path, exist_ok=True)
-                register_download_dir(file_output_path)
-            output_filename = build_split_result_filename(target_sheet_title, group_key, file_suffix)
-            output_filepath = os.path.join(file_output_path, output_filename)
+                result = process_group(group_key, row_numbers)
+                processed_rows += len(row_numbers)
+                results.append(result)
+                update_split_job(
+                    job_id,
+                    stage=f'已完成：{result["filename"]}',
+                    processed=processed_rows,
+                    total=total_data_rows,
+                    percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                )
 
-            ensure_split_not_cancelled(job_id)
-            update_split_job(job_id, stage=f'正在保存文件：{output_filename}')
-            mark_workbook_for_formula_recalculation(new_wb)
-            new_wb.save(output_filepath)
-            new_wb.close()
-
-            results.append({
-                'filename': output_filename,
-                'group_value': group_key,
-                'row_count': len(row_numbers),
-                'output_dir': file_output_path
-            })
-            update_split_job(
-                job_id,
-                stage=f'已完成：{output_filename}',
-                processed=index,
-                total=total_groups,
-                percent=round((index / total_groups) * 100) if total_groups else 100
-            )
-
-        wb.close()
+        close_workbook_safely(wb)
         wb = None
         if wb_values:
-            wb_values.close()
+            close_workbook_safely(wb_values)
             wb_values = None
 
         result = {
@@ -1695,18 +1657,14 @@ def run_split_job(job_id, data):
         update_split_job(job_id, status='done', stage='拆分完成', percent=100, result=result)
         log_event('按分类单 Sheet 拆分任务完成', job_id=job_id, session_id=session_id, total=total_groups, processed=len(results), advanced_features=advanced_feature_labels, output_dir=output_dir)
     except SplitCancelled as e:
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         update_split_job(job_id, status='cancelled', stage=str(e), cancel_requested=False)
         log_event('按分类单 Sheet 拆分任务已取消', level='warning', job_id=job_id, reason=str(e))
     except Exception as e:
         log_exception('按分类单 Sheet 拆分任务异常', job_id=job_id, error=str(e))
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         update_split_job(job_id, status='error', stage='拆分失败', error=str(e))
 
 
@@ -1747,8 +1705,8 @@ def run_fixed_rows_split_job(job_id, data):
 
         ensure_split_not_cancelled(job_id)
         update_split_job(job_id, stage='正在读取原始 Excel 文件')
-        wb = load_workbook(filepath)
-        wb_values = load_workbook(filepath, data_only=True)
+        wb, _ = load_workbook_with_style_fallback(filepath)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, data_only=True)
 
         normalized_sheet_names = normalize_sheet_names(selected_sheet_names, wb.sheetnames)
         if not normalized_sheet_names:
@@ -1801,11 +1759,12 @@ def run_fixed_rows_split_job(job_id, data):
             session_id=session_id
         )
 
+        total_data_rows = sum(config['data_rows'] for config in sheet_runtime_configs.values())
         update_split_job(
             job_id,
-            stage=f'准备生成 {max_segments} 个固定行数文件',
+            stage=f'准备生成 {max_segments} 个固定行数文件，共 {total_data_rows} 行数据',
             processed=0,
-            total=max_segments,
+            total=total_data_rows,
             percent=0,
             current_group='',
             current_sheet='',
@@ -1816,120 +1775,149 @@ def run_fixed_rows_split_job(job_id, data):
         sheet_name_part = build_sheet_filename_part(normalized_sheet_names)
         used_filenames = set()
         results = []
+        processed_rows = 0
 
-        for segment_index in range(max_segments):
+        def process_segment(segment_index):
             ensure_split_not_cancelled(job_id)
-            segment_no = segment_index + 1
-            segment_label = f'第{segment_no:03d}段'
-            data_range_start = segment_index * rows_per_file + 1
-            data_range_end = min((segment_index + 1) * rows_per_file, max(config['data_rows'] for config in sheet_runtime_configs.values()))
-            data_range_label = f'数据第{data_range_start}-{data_range_end}行'
-            update_split_job(
-                job_id,
-                stage=f'正在生成{segment_label}',
-                current_group=segment_label,
-                current_sheet='',
-                current_rows=0,
-                processed=segment_index,
-                total=max_segments,
-                percent=round((segment_index / max_segments) * 100)
-            )
+            out_wb = None
+            try:
+                segment_no = segment_index + 1
+                segment_label = f'第{segment_no:03d}段'
+                data_range_start = segment_index * rows_per_file + 1
+                data_range_end = min((segment_index + 1) * rows_per_file, max(config['data_rows'] for config in sheet_runtime_configs.values()))
+                data_range_label = f'数据第{data_range_start}-{data_range_end}行'
 
-            out_wb = Workbook()
-            out_wb.remove(out_wb.active)
-            sheet_results = []
-            total_rows_in_file = 0
+                out_wb = Workbook()
+                out_wb.remove(out_wb.active)
+                sheet_results = []
+                total_rows_in_file = 0
 
-            for sheet_title in normalized_sheet_names:
+                for sheet_title in normalized_sheet_names:
+                    ensure_split_not_cancelled(job_id)
+                    ws = wb[sheet_title]
+                    ws_values = wb_values[sheet_title] if sheet_title in wb_values.sheetnames else wb_values.active
+                    config = sheet_runtime_configs[sheet_title]
+                    header_rows = config['header_rows']
+                    output_columns = config['output_columns']
+                    formula_columns = config['formula_columns']
+                    start_row = config['data_start'] + segment_index * rows_per_file
+                    end_row = min(start_row + rows_per_file - 1, ws.max_row)
+                    data_row_numbers = list(range(start_row, end_row + 1)) if start_row <= ws.max_row else []
+
+                    new_ws = out_wb.create_sheet(sanitize_sheet_title(sheet_title))
+                    copy_selected_column_widths(ws, new_ws, output_columns)
+
+                    row_map = {}
+                    for src_row in range(1, header_rows + 1):
+                        dst_row = src_row
+                        row_map[src_row] = dst_row
+                        copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
+                        copy_row_dimensions(ws, new_ws, src_row, dst_row)
+
+                    for idx, src_row in enumerate(data_row_numbers, 1):
+                        if idx % 200 == 0:
+                            ensure_split_not_cancelled(job_id)
+                        dst_row = header_rows + idx
+                        row_map[src_row] = dst_row
+                        copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
+                        copy_row_dimensions(ws, new_ws, src_row, dst_row)
+
+                    copy_selected_merged_cells_by_row_map(ws, new_ws, output_columns, row_map)
+                    sheet_results.append({
+                        'sheet_name': sheet_title,
+                        'row_count': len(data_row_numbers)
+                    })
+                    total_rows_in_file += len(data_row_numbers)
+
+                output_filename = f"{segment_label}_{data_range_label}_{sheet_name_part}{suffix}.xlsx"
+                if output_filename in used_filenames:
+                    counter = 2
+                    while True:
+                        candidate_filename = f"{segment_label}_{data_range_label}_{sheet_name_part}_{counter}{suffix}.xlsx"
+                        if candidate_filename not in used_filenames:
+                            output_filename = candidate_filename
+                            break
+                        counter += 1
+                used_filenames.add(output_filename)
+                output_filepath = os.path.join(file_output_path, output_filename)
+
+                mark_workbook_for_formula_recalculation(out_wb)
+                out_wb.save(output_filepath)
+                close_workbook_safely(out_wb)
+                out_wb = None
+
+                return {
+                    'filename': output_filename,
+                    'group_value': segment_label,
+                    'row_count': total_rows_in_file,
+                    'sheet_count': len(normalized_sheet_names),
+                    'sheet_names': normalized_sheet_names,
+                    'sheet_results': sheet_results,
+                    'rows_per_file': rows_per_file
+                }
+            except Exception as exc:
+                if out_wb:
+                    close_workbook_safely(out_wb)
+                raise
+
+        if max_segments > 1:
+            import concurrent.futures
+            max_workers = min(max_segments, 4)
+            processed_rows = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {executor.submit(process_segment, segment_index): segment_index for segment_index in range(max_segments)}
+                for future in concurrent.futures.as_completed(futures):
+                    segment_index = futures[future]
+                    try:
+                        result = future.result()
+                        processed_rows += result['row_count']
+                        results.append(result)
+                        update_split_job(
+                            job_id,
+                            stage=f'已完成：{result["filename"]}',
+                            processed=processed_rows,
+                            total=total_data_rows,
+                            percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                        )
+                    except Exception as exc:
+                        processed_rows += sum(len(list(range(config['data_start'] + segment_index * rows_per_file, min(config['data_start'] + segment_index * rows_per_file + rows_per_file - 1, wb[sheet_title].max_row) + 1))) if config['data_start'] + segment_index * rows_per_file <= wb[sheet_title].max_row else 0 for sheet_title, config in sheet_runtime_configs.items())
+                        update_split_job(
+                            job_id,
+                            stage=f'处理失败：第{segment_index + 1}段',
+                            processed=processed_rows,
+                            total=total_data_rows,
+                            percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                        )
+                        raise
+        else:
+            for segment_index in range(max_segments):
                 ensure_split_not_cancelled(job_id)
-                ws = wb[sheet_title]
-                ws_values = wb_values[sheet_title] if sheet_title in wb_values.sheetnames else wb_values.active
-                config = sheet_runtime_configs[sheet_title]
-                header_rows = config['header_rows']
-                output_columns = config['output_columns']
-                formula_columns = config['formula_columns']
-                start_row = config['data_start'] + segment_index * rows_per_file
-                end_row = min(start_row + rows_per_file - 1, ws.max_row)
-                data_row_numbers = list(range(start_row, end_row + 1)) if start_row <= ws.max_row else []
-
+                segment_no = segment_index + 1
+                segment_label = f'第{segment_no:03d}段'
                 update_split_job(
                     job_id,
-                    stage=f'正在写入{segment_label}：{sheet_title}',
+                    stage=f'正在生成{segment_label}',
                     current_group=segment_label,
-                    current_sheet=sheet_title,
-                    current_rows=len(data_row_numbers)
+                    current_sheet='',
+                    current_rows=0,
+                    processed=processed_rows,
+                    total=total_data_rows,
+                    percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
+                )
+                result = process_segment(segment_index)
+                processed_rows += result['row_count']
+                results.append(result)
+                update_split_job(
+                    job_id,
+                    stage=f'已完成：{result["filename"]}',
+                    processed=processed_rows,
+                    total=total_data_rows,
+                    percent=round((processed_rows / total_data_rows) * 100) if total_data_rows else 100
                 )
 
-                new_ws = out_wb.create_sheet(sanitize_sheet_title(sheet_title))
-                copy_selected_column_widths(ws, new_ws, output_columns)
-
-                row_map = {}
-                for src_row in range(1, header_rows + 1):
-                    dst_row = src_row
-                    row_map[src_row] = dst_row
-                    copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
-                    copy_row_dimensions(ws, new_ws, src_row, dst_row)
-
-                for idx, src_row in enumerate(data_row_numbers, 1):
-                    if idx % 200 == 0:
-                        ensure_split_not_cancelled(job_id)
-                    dst_row = header_rows + idx
-                    row_map[src_row] = dst_row
-                    copy_selected_columns_row(ws, ws_values, new_ws, src_row, dst_row, output_columns, preserve_formulas, formula_columns)
-                    copy_row_dimensions(ws, new_ws, src_row, dst_row)
-
-                copy_selected_merged_cells_by_row_map(ws, new_ws, output_columns, row_map)
-                sheet_results.append({
-                    'sheet_name': sheet_title,
-                    'row_count': len(data_row_numbers)
-                })
-                total_rows_in_file += len(data_row_numbers)
-
-            output_filename = f"{segment_label}_{data_range_label}_{sheet_name_part}{suffix}.xlsx"
-            if output_filename in used_filenames:
-                counter = 2
-                while True:
-                    candidate_filename = f"{segment_label}_{data_range_label}_{sheet_name_part}_{counter}{suffix}.xlsx"
-                    if candidate_filename not in used_filenames:
-                        output_filename = candidate_filename
-                        break
-                    counter += 1
-            used_filenames.add(output_filename)
-            output_filepath = os.path.join(file_output_path, output_filename)
-
-            ensure_split_not_cancelled(job_id)
-            update_split_job(
-                job_id,
-                stage=f'正在保存文件：{output_filename}',
-                current_group=segment_label,
-                current_sheet='',
-                current_rows=total_rows_in_file
-            )
-            mark_workbook_for_formula_recalculation(out_wb)
-            out_wb.save(output_filepath)
-            out_wb.close()
-            out_wb = None
-
-            results.append({
-                'filename': output_filename,
-                'group_value': segment_label,
-                'row_count': total_rows_in_file,
-                'sheet_count': len(normalized_sheet_names),
-                'sheet_names': normalized_sheet_names,
-                'sheet_results': sheet_results,
-                'rows_per_file': rows_per_file
-            })
-            update_split_job(
-                job_id,
-                stage=f'已完成：{output_filename}',
-                processed=segment_no,
-                total=max_segments,
-                percent=round((segment_no / max_segments) * 100)
-            )
-
-        wb.close()
+        close_workbook_safely(wb)
         wb = None
-        wb_values.close()
+        close_workbook_safely(wb_values)
         wb_values = None
 
         result = {
@@ -1954,22 +1942,16 @@ def run_fixed_rows_split_job(job_id, data):
         )
         log_event('固定行数拆分任务完成', job_id=job_id, session_id=session_id, total=max_segments, processed=len(results), advanced_features=advanced_feature_labels, output_dir=output_dir)
     except SplitCancelled as e:
-        if out_wb:
-            out_wb.close()
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(out_wb)
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         update_split_job(job_id, status='cancelled', stage=str(e), current_group='', current_sheet='', current_rows=0, cancel_requested=False)
         log_event('固定行数拆分任务已取消', level='warning', job_id=job_id, reason=str(e))
     except Exception as e:
         log_exception('固定行数拆分任务异常', job_id=job_id, error=str(e))
-        if out_wb:
-            out_wb.close()
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(out_wb)
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         update_split_job(job_id, status='error', stage='固定行数拆分失败', error=str(e), current_group='', current_sheet='', current_rows=0)
 
 
@@ -2042,10 +2024,6 @@ def apply_style(cell, style):
         cell.protection = style['protection']
 
 
-def sanitize_filename(name):
-    return re.sub(r'[\\/:*?"<>|]', '_', str(name))
-
-
 def get_path_leaf_name(path_text, fallback='合并结果'):
     """Extract the last folder/file name from macOS, Linux, or Windows-style paths."""
     raw = str(path_text or '').strip().strip('"').strip("'")
@@ -2063,11 +2041,6 @@ def get_merge_source_name(path_text):
     if source_name.lower().endswith('.zip'):
         source_name = source_name[:-4].strip(' ._')
     return sanitize_filename(source_name).strip(' ._') or '多表合并'
-
-
-def sanitize_sheet_title(name):
-    title = re.sub(r'[:\\/?*\[\]]', '_', str(name)).strip()
-    return (title or 'Sheet')[:31]
 
 
 def build_sheet_filename_part(sheet_names, max_length=80):
@@ -2246,8 +2219,13 @@ def get_merge_fallback_font():
     return Font(name=MERGE_FALLBACK_FONT_NAME, size=MERGE_FALLBACK_FONT_SIZE)
 
 
+def get_merge_fallback_alignment():
+    return MERGE_FALLBACK_ALIGNMENT_WRAP
+
+
 def apply_merge_fallback_font(cell):
     cell.font = get_merge_fallback_font()
+    cell.alignment = get_merge_fallback_alignment()
 
 
 def copy_cell_to_output(src_cell, value_cell, dst_cell, preserve_formulas, row_delta=0, fallback_formula_if_unreliable=False, copy_styles=True):
@@ -2344,12 +2322,40 @@ def copy_header_merged_cells(src_ws, dst_ws, header_start_row, header_end_row, d
         min_col, min_row, max_col, max_row = range_boundaries(str(merged_range))
         if header_start_row <= min_row and max_row <= header_end_row:
             row_offset = dst_start_row - header_start_row
+            dst_min_row = min_row + row_offset
+            dst_max_row = max_row + row_offset
+            
             dst_ws.merge_cells(
-                start_row=min_row + row_offset,
+                start_row=dst_min_row,
                 start_column=min_col,
-                end_row=max_row + row_offset,
+                end_row=dst_max_row,
                 end_column=max_col
             )
+            
+            src_top_left = src_ws.cell(row=min_row, column=min_col)
+            for row in range(dst_min_row, dst_max_row + 1):
+                for col in range(min_col, max_col + 1):
+                    dst_cell = dst_ws.cell(row=row, column=col)
+                    try:
+                        if src_top_left.number_format:
+                            dst_cell.number_format = src_top_left.number_format
+                        if src_top_left.font:
+                            dst_cell.font = copy.copy(src_top_left.font)
+                        else:
+                            dst_cell.font = get_merge_fallback_font()
+                        if src_top_left.fill:
+                            dst_cell.fill = copy.copy(src_top_left.fill)
+                        if src_top_left.border:
+                            dst_cell.border = copy.copy(src_top_left.border)
+                        if src_top_left.alignment:
+                            dst_cell.alignment = copy.copy(src_top_left.alignment)
+                        else:
+                            dst_cell.alignment = get_merge_fallback_alignment()
+                        if src_top_left.protection:
+                            dst_cell.protection = copy.copy(src_top_left.protection)
+                    except (IndexError, TypeError, ValueError, AttributeError):
+                        dst_cell.font = get_merge_fallback_font()
+                        dst_cell.alignment = get_merge_fallback_alignment()
 
 
 def create_unique_sheet(workbook, title):
@@ -2368,17 +2374,22 @@ def detect_merge_header_range(ws, ws_values, max_scan_rows=8, max_header_rows=3)
     if max_scan <= 0:
         return 1, 1
 
-    def row_values(row):
-        return [
-            ws_values.cell(row, col).value
-            for col in range(1, ws.max_column + 1)
-        ]
+    max_col = ws.max_column
+    all_rows_data = []
+    for row_idx in range(1, max_scan + 2):
+        row_data = []
+        for cell in ws_values.iter_rows(min_row=row_idx, max_row=row_idx, max_col=max_col, values_only=True):
+            row_data.extend(cell)
+        all_rows_data.append(row_data)
 
     def profile(rows):
         values = []
         blank_rows = 0
-        for row in rows:
-            row_non_empty = [value for value in row_values(row) if not is_empty_value(value)]
+        for row_idx in rows:
+            if row_idx < 1 or row_idx > len(all_rows_data):
+                continue
+            row_values = all_rows_data[row_idx - 1]
+            row_non_empty = [value for value in row_values if not is_empty_value(value)]
             if not row_non_empty:
                 blank_rows += 1
             values.extend(row_non_empty)
@@ -2452,11 +2463,24 @@ def resolve_merge_sort_column(sort_column, ws, ws_values, header_start_row, head
     target = normalize_merge_sort_name(sort_text)
     header_start_row = min(max(int(header_start_row or 1), 1), ws.max_row)
     header_end_row = min(max(int(header_end_row or header_start_row), header_start_row), ws.max_row)
-    for row in range(header_end_row, header_start_row - 1, -1):
-        for col in range(1, ws.max_column + 1):
-            display_value = get_display_cell_value(ws.cell(row, col), ws_values.cell(row, col))
+    
+    max_col = ws.max_column
+    
+    formula_header_data = []
+    for row in ws.iter_rows(min_row=header_start_row, max_row=header_end_row, max_col=max_col, values_only=False):
+        formula_header_data.append(list(row))
+    
+    value_header_data = []
+    for row in ws_values.iter_rows(min_row=header_start_row, max_row=header_end_row, max_col=max_col, values_only=False):
+        value_header_data.append(list(row))
+    
+    for row_idx in range(len(formula_header_data) - 1, -1, -1):
+        for col in range(max_col):
+            src_cell = formula_header_data[row_idx][col] if col < len(formula_header_data[row_idx]) else None
+            value_cell = value_header_data[row_idx][col] if col < len(value_header_data[row_idx]) else None
+            display_value = get_display_cell_value(src_cell, value_cell)
             if normalize_merge_sort_name(display_value) == target:
-                return col
+                return col + 1
 
     return None
 
@@ -2487,9 +2511,11 @@ def build_merge_cell_snapshot(src_cell, value_cell, preserve_formulas, copy_styl
                 'protection': copy.copy(src_cell.protection) if src_cell.protection else None
             }
         except (IndexError, TypeError, ValueError, AttributeError):
-            pass
+            style_data['font'] = get_merge_fallback_font()
+            style_data['alignment'] = get_merge_fallback_alignment()
     else:
         style_data['font'] = get_merge_fallback_font()
+        style_data['alignment'] = get_merge_fallback_alignment()
     return {
         'value': output_value,
         'source_row': src_cell.row,
@@ -2558,18 +2584,31 @@ def get_merge_sheet(wb, sheet_name):
 def get_merge_sort_columns(ws, ws_values, header_start_row, header_end_row):
     header_start_row = min(max(int(header_start_row or 1), 1), ws.max_row)
     header_end_row = min(max(int(header_end_row or header_start_row), header_start_row), ws.max_row)
+    
+    max_col = ws.max_column
+    
+    formula_header_data = []
+    for row in ws.iter_rows(min_row=header_start_row, max_row=header_end_row, max_col=max_col, values_only=False):
+        formula_header_data.append(list(row))
+    
+    value_header_data = []
+    for row in ws_values.iter_rows(min_row=header_start_row, max_row=header_end_row, max_col=max_col, values_only=False):
+        value_header_data.append(list(row))
+    
     columns = []
-    for col in range(1, ws.max_column + 1):
+    for col in range(max_col):
         display_value = None
-        for row in range(header_end_row, header_start_row - 1, -1):
-            current_value = get_display_cell_value(ws.cell(row, col), ws_values.cell(row, col))
+        for row_idx in range(len(formula_header_data) - 1, -1, -1):
+            src_cell = formula_header_data[row_idx][col] if col < len(formula_header_data[row_idx]) else None
+            value_cell = value_header_data[row_idx][col] if col < len(value_header_data[row_idx]) else None
+            current_value = get_display_cell_value(src_cell, value_cell)
             if not is_empty_value(current_value):
                 display_value = current_value
                 break
-        letter = get_column_letter(col)
+        letter = get_column_letter(col + 1)
         name = str(display_value).strip() if not is_empty_value(display_value) else f'{letter}列'
         columns.append({
-            'index': col,
+            'index': col + 1,
             'letter': letter,
             'name': name
         })
@@ -2739,20 +2778,39 @@ def build_merge_folder_result(data, job_id=None):
                         if ws.column_dimensions[letter].width:
                             out_ws.column_dimensions[letter].width = ws.column_dimensions[letter].width
                     header_output_start_row = out_row
-                    for src_row in range(header_start_row, min(header_end_row, ws.max_row) + 1):
-                        copy_row_dimensions(ws, out_ws, src_row, out_row)
-                        for col in range(1, ws.max_column + 1):
+                    max_header_col = ws.max_column
+                    header_end = min(header_end_row, ws.max_row)
+                    
+                    for src_row_idx, (src_row, value_row) in enumerate(zip(
+                        ws.iter_rows(min_row=header_start_row, max_row=header_end, max_col=max_header_col, values_only=False),
+                        ws_values.iter_rows(min_row=header_start_row, max_row=header_end, max_col=max_header_col, values_only=False)
+                    ), header_start_row):
+                        copy_row_dimensions(ws, out_ws, src_row_idx, out_row)
+                        for col_idx in range(max_header_col):
                             copy_cell_to_output(
-                                ws.cell(src_row, col),
-                                ws_values.cell(src_row, col),
-                                out_ws.cell(out_row, col),
+                                src_row[col_idx],
+                                value_row[col_idx],
+                                out_ws.cell(out_row, col_idx + 1),
                                 preserve_formulas,
                                 0,
                                 False,
                                 copy_source_styles
                             )
                         out_row += 1
-                    copy_header_merged_cells(ws, out_ws, header_start_row, min(header_end_row, ws.max_row), header_output_start_row)
+                    copy_header_merged_cells(ws, out_ws, header_start_row, header_end, header_output_start_row)
+                    
+                    for row in range(header_output_start_row, out_row):
+                        for col in range(1, max_header_col + 1):
+                            cell = out_ws.cell(row=row, column=col)
+                            try:
+                                if cell.alignment:
+                                    cell.alignment = copy.copy(cell.alignment)
+                                    cell.alignment.wrap_text = True
+                                else:
+                                    cell.alignment = MERGE_FALLBACK_ALIGNMENT_WRAP
+                            except (IndexError, TypeError, ValueError, AttributeError):
+                                cell.alignment = MERGE_FALLBACK_ALIGNMENT_WRAP
+                    
                     header_copied = True
 
                 sort_column_index = None
@@ -2762,39 +2820,58 @@ def build_merge_folder_result(data, job_id=None):
                         raise ValueError(f'Sheet「{ws.title}」排序依据未找到：{sheet_sort_column_input}。请重新选择该 Sheet 表头里的排序列。')
                 start_row = min(header_end_row, ws.max_row) + 1
                 copied_rows = 0
-                for src_row in range(start_row, ws.max_row + 1):
-                    row_values = [ws_values.cell(src_row, col).value for col in range(1, ws.max_column + 1)]
-                    if all(is_empty_value(value) for value in row_values):
-                        continue
-                    if sheet_sort_requested:
+                max_col = ws.max_column
+                
+                if sheet_sort_requested:
+                    for src_row_idx, (src_row, value_row) in enumerate(zip(
+                        ws.iter_rows(min_row=start_row, max_row=ws.max_row, max_col=max_col, values_only=False),
+                        ws_values.iter_rows(min_row=start_row, max_row=ws.max_row, max_col=max_col, values_only=False)
+                    ), start_row):
+                        value_list = [cell.value for cell in value_row]
+                        if all(is_empty_value(value) for value in value_list):
+                            continue
+                        
+                        sort_val = None
+                        if sort_column_index and sort_column_index <= max_col:
+                            sort_val = value_row[sort_column_index - 1].value if sort_column_index - 1 < len(value_row) else None
+                        
                         sheet_rows_for_sort.append({
-                            'sort_value': ws_values.cell(src_row, sort_column_index).value if sort_column_index and sort_column_index <= ws.max_column else None,
+                            'sort_value': sort_val,
                             'sequence': len(sheet_rows_for_sort),
-                            'row_height': ws.row_dimensions[src_row].height,
+                            'row_height': ws.row_dimensions[src_row_idx].height,
                             'cells': [
                                 build_merge_cell_snapshot(
-                                    ws.cell(src_row, col),
-                                    ws_values.cell(src_row, col),
+                                    src_row[col_idx],
+                                    value_row[col_idx],
                                     preserve_formulas,
                                     copy_source_styles
                                 )
-                                for col in range(1, ws.max_column + 1)
+                                for col_idx in range(max_col)
                             ]
                         })
-                    else:
-                        copy_row_dimensions(ws, out_ws, src_row, out_row)
-                        for col in range(1, ws.max_column + 1):
+                        copied_rows += 1
+                else:
+                    for src_row_idx, (src_row, value_row) in enumerate(zip(
+                        ws.iter_rows(min_row=start_row, max_row=ws.max_row, max_col=max_col, values_only=False),
+                        ws_values.iter_rows(min_row=start_row, max_row=ws.max_row, max_col=max_col, values_only=False)
+                    ), start_row):
+                        value_list = [cell.value for cell in value_row]
+                        if all(is_empty_value(value) for value in value_list):
+                            continue
+                        
+                        copy_row_dimensions(ws, out_ws, src_row_idx, out_row)
+                        for col_idx in range(max_col):
                             copy_cell_to_output(
-                                ws.cell(src_row, col),
-                                ws_values.cell(src_row, col),
-                                out_ws.cell(out_row, col),
+                                src_row[col_idx],
+                                value_row[col_idx],
+                                out_ws.cell(out_row, col_idx + 1),
                                 preserve_formulas,
-                                out_row - src_row,
+                                out_row - src_row_idx,
                                 False,
                                 copy_source_styles
                             )
                         out_row += 1
-                    copied_rows += 1
+                        copied_rows += 1
 
                 merged_files.append({
                     'filename': file_info['filename'],

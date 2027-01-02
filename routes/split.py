@@ -5,6 +5,9 @@ bp = Blueprint('split', __name__)
 
 @bp.route('/split', methods=['POST'])
 def split_file():
+    wb = None
+    wb_values = None
+    opened_workbooks = []
     try:
         data = request.json
         session_id = data.get('session_id')
@@ -39,7 +42,7 @@ def split_file():
 
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
-        wb = load_workbook(filepath)
+        wb, _ = load_workbook_with_style_fallback(filepath)
         ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
         target_sheet_title = ws.title
         sheet_base_name = sanitize_filename(target_sheet_title)
@@ -63,7 +66,7 @@ def split_file():
             os.makedirs(archive_root, exist_ok=True)
             register_download_dir(archive_root)
 
-        wb_values = load_workbook(filepath, data_only=True)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, data_only=True)
         ws_group_values = wb_values[target_sheet_title] if target_sheet_title in wb_values.sheetnames else wb_values.active
         ws_values = ws
         if not preserve_formulas:
@@ -72,13 +75,19 @@ def split_file():
         formula_columns = normalize_formula_columns(requested_formula_columns, ws.max_column)
 
         groups = {}
-        for row in range(1 + header_rows, ws.max_row + 1):
-            cell_value = get_display_cell_value(ws.cell(row=row, column=split_column), ws_group_values.cell(row=row, column=split_column))
+        start_row = 1 + header_rows
+        end_row = ws.max_row
+        
+        src_rows = ws.iter_rows(min_row=start_row, max_row=end_row, min_col=split_column, max_col=split_column, values_only=False)
+        value_rows = ws_group_values.iter_rows(min_row=start_row, max_row=end_row, min_col=split_column, max_col=split_column, values_only=False)
+        
+        for row_idx, (src_cell, value_cell) in enumerate(zip(src_rows, value_rows), start_row):
+            cell_value = get_display_cell_value(src_cell[0], value_cell[0])
             if cell_value is not None:
                 key = str(cell_value)
                 if key not in groups:
                     groups[key] = []
-                groups[key].append(row)
+                groups[key].append(row_idx)
 
         if group_values:
             groups = {k: v for k, v in groups.items() if k in group_values}
@@ -88,9 +97,9 @@ def split_file():
         for group_key, row_numbers in groups.items():
 
             if keep_other_sheets:
-                new_wb = load_workbook(filepath)
+                new_wb, _ = load_workbook_with_style_fallback(filepath)
+                opened_workbooks.append(new_wb)
                 if target_sheet_title not in new_wb.sheetnames:
-                    new_wb.close()
                     return jsonify({'error': f'找不到Sheet: {target_sheet_title}'}), 400
                 selected_keep_sheets = normalize_sheet_names(keep_sheet_names, new_wb.sheetnames, excluded_sheet_names=[target_sheet_title])
                 if limit_keep_sheets:
@@ -102,6 +111,7 @@ def split_file():
                     new_ws.delete_cols(1, new_ws.max_column)
             else:
                 new_wb = Workbook()
+                opened_workbooks.append(new_wb)
                 new_ws = new_wb.active
 
             new_ws.title = sanitize_sheet_title(group_key)
@@ -145,7 +155,7 @@ def split_file():
             output_filepath = os.path.join(file_output_path, output_filename)
             mark_workbook_for_formula_recalculation(new_wb)
             new_wb.save(output_filepath)
-            new_wb.close()
+            close_workbook_safely(new_wb)
 
             results.append({
                 'filename': output_filename,
@@ -154,11 +164,7 @@ def split_file():
                 'output_dir': file_output_path
             })
 
-        wb.close()
-        if wb_values:
-            wb_values.close()
-
-        return jsonify({
+        result = jsonify({
             'results': results,
             'session_id': session_id,
             'total': total_groups,
@@ -166,11 +172,17 @@ def split_file():
             'output_folder': relative_output_folder or time_folder,
             'output_dir': output_dir
         })
+        return result
     except Exception as e:
         import traceback
         print(f"Error in split_file: {str(e)}")
         print(traceback.format_exc())
         return jsonify({'error': str(e)}), 500
+    finally:
+        for wb_to_close in opened_workbooks:
+            close_workbook_safely(wb_to_close)
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
 
 
 
@@ -255,17 +267,22 @@ def download_file(session_id, filename):
     output_folder = request.args.get('output_folder')
     output_path = find_output_folder(session_id, output_folder)
     if output_path:
-        candidate = os.path.join(output_path, filename)
-        if os.path.exists(candidate):
+        output_path = os.path.abspath(output_path)
+        candidate = os.path.abspath(os.path.join(output_path, filename))
+        if os.path.exists(candidate) and os.path.commonpath([OUTPUT_DIR, candidate]) == OUTPUT_DIR:
             return send_from_directory(output_path, filename, as_attachment=True)
 
     base_path = get_output_base_path(session_id)
     if base_path:
+        base_path = os.path.abspath(base_path)
         for walk_result in os.walk(base_path):
             root_dir = walk_result[0]
             files = walk_result[2]
             if filename in files:
-                return send_from_directory(root_dir, filename, as_attachment=True)
+                candidate = os.path.abspath(os.path.join(root_dir, filename))
+                if os.path.commonpath([base_path, candidate]) == base_path:
+                    return send_from_directory(root_dir, filename, as_attachment=True)
+                return jsonify({'error': '访问被拒绝'}), 403
     return jsonify({'error': '文件不存在'}), 404
 
 

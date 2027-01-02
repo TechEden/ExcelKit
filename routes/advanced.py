@@ -63,11 +63,11 @@ def split_advanced():
         if job_id:
             ensure_split_not_cancelled(job_id)
             update_split_job(job_id, stage='正在读取原始 Excel 文件')
-        wb = load_workbook(filepath)
+        wb, _ = load_workbook_with_style_fallback(filepath)
         if job_id:
             ensure_split_not_cancelled(job_id)
             update_split_job(job_id, stage='正在读取公式缓存值')
-        wb_values = load_workbook(filepath, data_only=True)
+        wb_values, _ = load_workbook_with_style_fallback(filepath, data_only=True)
         normalized_sheet_names = normalize_sheet_names(selected_sheet_names, wb.sheetnames)
         selected_keep_sheet_names = normalize_sheet_names(keep_sheet_names, wb.sheetnames, excluded_sheet_names=normalized_sheet_names)
 
@@ -187,7 +187,10 @@ def split_advanced():
                     total=total_groups,
                     percent=round(((group_index - 1) / total_groups) * 100) if total_groups else 100
                 )
-            out_wb = load_workbook(filepath) if keep_other_sheets else Workbook()
+            if keep_other_sheets:
+                out_wb, _ = load_workbook_with_style_fallback(filepath)
+            else:
+                out_wb = Workbook()
             if keep_other_sheets and limit_keep_sheets:
                 prune_workbook_sheets(out_wb, normalized_sheet_names + selected_keep_sheet_names)
             if not keep_other_sheets:
@@ -216,17 +219,20 @@ def split_advanced():
 
                 matched_rows = []
                 if group_value in config['group_values']:
-                    for row in range(1 + current_header_rows, ws.max_row + 1):
-                        if job_id and row % 500 == 0:
+                    start_row = 1 + current_header_rows
+                    end_row = ws.max_row
+                    
+                    src_rows = ws.iter_rows(min_row=start_row, max_row=end_row, min_col=current_split_column, max_col=current_split_column, values_only=False)
+                    value_rows = ws_values.iter_rows(min_row=start_row, max_row=end_row, min_col=current_split_column, max_col=current_split_column, values_only=False)
+                    
+                    for row_idx, (src_cell, value_cell) in enumerate(zip(src_rows, value_rows), start_row):
+                        if job_id and row_idx % 500 == 0:
                             ensure_split_not_cancelled(job_id)
-                        cell_value = get_display_cell_value(
-                            ws.cell(row=row, column=current_split_column),
-                            ws_values.cell(row=row, column=current_split_column)
-                        )
+                        cell_value = get_display_cell_value(src_cell[0], value_cell[0])
                         if cell_value is None:
                             continue
                         if str(cell_value) == group_value:
-                            matched_rows.append(row)
+                            matched_rows.append(row_idx)
 
                 if not matched_rows:
                     if keep_other_sheets and sheet_title in out_wb.sheetnames:
@@ -304,7 +310,7 @@ def split_advanced():
                         current_rows=0
                     )
                 if out_wb.sheetnames:
-                    out_wb.close()
+                    close_workbook_safely(out_wb)
                 out_wb = None
                 continue
 
@@ -346,7 +352,7 @@ def split_advanced():
                 )
             mark_workbook_for_formula_recalculation(out_wb)
             out_wb.save(output_filepath)
-            out_wb.close()
+            close_workbook_safely(out_wb)
             out_wb = None
 
             results.append({
@@ -367,9 +373,9 @@ def split_advanced():
                     percent=round((group_index / total_groups) * 100) if total_groups else 100
                 )
 
-        wb.close()
+        close_workbook_safely(wb)
         wb = None
-        wb_values.close()
+        close_workbook_safely(wb_values)
         wb_values = None
 
         response = {
@@ -397,12 +403,9 @@ def split_advanced():
         return jsonify(response)
 
     except SplitCancelled as e:
-        if out_wb:
-            out_wb.close()
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(out_wb)
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         if job_id:
             update_split_job(
                 job_id,
@@ -417,12 +420,9 @@ def split_advanced():
         return jsonify({'cancelled': True, 'error': str(e)})
     except Exception as e:
         log_exception('按分类多 Sheet 拆分异常', job_id=job_id or '', error=str(e))
-        if out_wb:
-            out_wb.close()
-        if wb:
-            wb.close()
-        if wb_values:
-            wb_values.close()
+        close_workbook_safely(out_wb)
+        close_workbook_safely(wb)
+        close_workbook_safely(wb_values)
         if job_id:
             update_split_job(
                 job_id,

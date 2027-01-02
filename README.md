@@ -7,7 +7,7 @@
 
 一个本地运行的 Excel `.xlsx` 批处理工具，面向日常台账处理中的高频重复工作：把总表按部门、班组、责任人等字段拆成多个文件，也可以把文件夹里一批 Excel 合并成总表。
 
-> 源码已完整收录在本仓库（来自 `v1.0.0` Release 压缩包，并修复了便携构建脚本、补充了 `.gitignore`、冒烟测试、界面截图与 GitHub Actions CI）。历史版本与便携包见 [Releases](https://github.com/TechEden/ExcelKit/releases)。
+> 本仓库源码与本地开发版同步，包含性能优化、环境与授权自检、一键体检工具等最新改动；同时保留冒烟测试、界面截图与 GitHub Actions CI。历史版本与便携包见 [Releases](https://github.com/TechEden/ExcelKit/releases)。
 
 项目提供网页界面，用户可以上传文件或复用本地缓存，确认 Sheet、列名所在行、拆分字段、拆分值、输出列、公式保留策略、合并排序等设置，然后生成结果文件。核心目标是减少手工筛选、复制、粘贴、另存为，并让处理过程可见、可停止、可复用。
 
@@ -291,6 +291,14 @@ pip install -r requirements.txt
 FLASK_HOST=127.0.0.1 FLASK_PORT=5001 FLASK_DEBUG=0 python app.py
 ```
 
+### 环境自检（一键体检）
+
+发布包附带 `体检工具_macOS_Linux.command` 与 `体检工具_Windows.bat`，与 `_check_env.py` 配合检查 Python 环境、依赖、授权公钥与目录放置是否正确。双击体检工具，或在本目录执行：
+
+```bash
+python _check_env.py
+```
+
 ### 方式二：绿色便携启动
 
 绿色便携版用于“用户不安装 Python，也不运行 `.exe`”的场景。它的形式是一个压缩包，内置 Python 运行环境、项目代码和依赖库。
@@ -368,12 +376,18 @@ zip -r excelkit-portable-uos-x64.zip excelkit-portable-uos-x64
 .
 ├── app.py                  # Flask 启动入口
 ├── core.py                 # 应用实例、公共状态与核心 Excel 处理 / 任务函数
+├── _check_env.py           # 环境与授权自检
+├── start.sh                # Linux / 统信 UOS 一键启动
+├── 体检工具_macOS_Linux.command  # macOS / Linux 一键体检入口
+├── 体检工具_Windows.bat          # Windows 一键体检入口
+├── CHANGELOG.md            # 版本变更记录
 ├── requirements.txt        # Python 依赖
 ├── README.md               # 使用说明
-├── scripts/                # 本机启动脚本和便携包构建脚本
+├── scripts/                # 本机启动脚本、便携包构建与测试数据生成脚本
 ├── packaging/
 │   └── portable/           # 绿色便携包启动模板和说明
 ├── excel_utils/
+│   ├── __init__.py
 │   └── workbook.py         # Excel 读取、样式兼容、文件名清洗等工具出口
 ├── routes/                 # Flask Blueprint 路由
 │   ├── main.py             # 首页 / 拆分页 / 合并页
@@ -395,23 +409,22 @@ zip -r excelkit-portable-uos-x64.zip excelkit-portable-uos-x64
 ├── tests/
 │   └── test_smoke.py       # 冒烟测试（上传 / 拆分 / 合并 / 授权状态）
 ├── docs/                   # 界面截图
-├── .github/workflows/ci.yml# GitHub Actions CI
+├── .github/workflows/ci.yml # GitHub Actions CI
 ├── uploads/                # 运行时上传缓存（不提交）
 ├── output/                 # 运行时输出目录（不提交）
 ├── logs/                   # 运行时日志目录（不提交）
 └── configs/split/          # 运行时拆分配置目录（不提交）
 ```
 
-`uploads/`、`output/`、`logs/`、`configs/split/*.json`、`license/license.json`、`license/usage_state.json`、`dist/`、`.venv/`、便携运行环境、临时 Excel 文件和 IDE 文件已通过 `.gitignore` 排除；仓库只提交源码、授权公钥、测试、文档与界面截图，不提交用户数据、运行结果、内置 Python runtime 或个人环境信息。
+`uploads/`、`output/`、`logs/`、`configs/split/*.json`、`license/license.json`、`license/usage_state.json`、`dev-tools/`（含授权私钥与签发脚本）、`dist/`、`.venv/`、便携运行环境、临时 Excel 文件和 IDE 文件已通过 `.gitignore` 排除；仓库只提交源码、授权公钥、测试、文档与界面截图，不提交用户数据、运行结果、签名私钥、内置 Python runtime 或个人环境信息。
 
 ## 代码结构
 
 项目按功能拆分为轻量模块，接口地址保持不变：
 
 - `routes/`：按功能拆分接口——`main.py`（页面）、`config.py`（上传 / 缓存 / 预览 / 统计 / 授权 / 日志 / 配置）、`split.py`（分类拆分与固定行数拆分）、`merge.py`（多表合并）、`advanced.py`（多 Sheet 拆分等增强接口）。
-- `services/jobs.py`：任务状态、进度与取消标记的读写出口。
 - `excel_utils/workbook.py`：Excel 读取、样式兼容、文件名清洗、Sheet 名处理等工具函数出口。
-- `core.py`：公共依赖、应用实例、授权校验、Excel 处理与后台任务的核心实现；后续可继续把内部实现逐步迁移到 `services/` 与 `excel_utils/`。
+- `core.py`：公共依赖、应用实例、授权校验、Excel 处理与后台任务的核心实现；公共 Excel 工具已收敛到 `excel_utils/workbook.py`。
 
 ## 测试
 
@@ -446,10 +459,11 @@ CI 配置在 `.github/workflows/ci.yml`：每次 push / PR 在 Python 3.9、3.11
 
 ## 仓库整理记录
 
-- **源码入库**：此前仓库只有 README，源码仅存在于 `v1.0.0` Release 的 v1.0.0 Release 压缩包；现已将完整源码整理进仓库根目录，可直接 `git clone` 后启动。
-- **新增文件**：`.gitignore`（排除运行时 `uploads/`、`output/`、`logs/`、`configs/split/*.json`、授权使用记录、虚拟环境等）、`tests/test_smoke.py`、`.github/workflows/ci.yml`、`docs/` 界面截图。
-- **修复便携构建**：`scripts/build_portable.sh` 原先复制了并不存在的 `config_store/` 目录，且没有把 `license/public_key.pem` 放进便携包，已修复；便携启动模板与 `README_PORTABLE.md` 同步更新。
-- **文档同步**：目录结构与代码结构说明改为与仓库实际文件一致，并补充测试与 CI 说明。
+- **源码同步**：仓库源码已与本地开发版对齐，包含 `core.py`、`excel_utils/`、`routes/`、`templates/`、`static/` 的最新改动及 `CHANGELOG.md`。
+- **新增自检与启动工具**：`_check_env.py`、`体检工具_macOS_Linux.command`、`体检工具_Windows.bat`、`start.sh`。
+- **修复便携构建**：`scripts/build_portable.sh` 已移除不存在的 `config_store/` 复制，并把 `license/public_key.pem` 放入便携包 `data/license/`。
+- **补齐 CI 配置**：新增 `.github/workflows/ci.yml`，使 README 中的 CI 徽章与测试说明对应实际工作流。
+- **安全边界**：`.gitignore` 明确保留 `license/public_key.pem`，同时排除 `dev-tools/`、签名私钥、授权使用记录、日志与所有业务数据文件。
 
 ## 注意事项
 
