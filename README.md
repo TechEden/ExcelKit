@@ -1,13 +1,12 @@
 # ExcelKit · 本地 Excel 批处理工具
 
-[![CI](https://github.com/TechEden/ExcelKit/actions/workflows/ci.yml/badge.svg)](https://github.com/TechEden/ExcelKit/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-1c7c55)
 ![Flask](https://img.shields.io/badge/Flask-2.x%2B-1c7c55)
 ![openpyxl](https://img.shields.io/badge/openpyxl-3.x%2B-1c7c55)
 
 一个本地运行的 Excel `.xlsx` 批处理工具，面向日常台账处理中的高频重复工作：把总表按部门、班组、责任人等字段拆成多个文件，也可以把文件夹里一批 Excel 合并成总表。
 
-> 本仓库源码与本地开发版同步，包含性能优化、环境与授权自检、一键体检工具等最新改动；同时保留冒烟测试、界面截图与 GitHub Actions CI。历史版本与便携包见 [Releases](https://github.com/TechEden/ExcelKit/releases)。
+> 本仓库源码与本地开发版同步，包含性能优化、环境与授权自检、一键体检工具等最新改动；同时保留冒烟测试与界面截图。历史版本与便携包见 [Releases](https://github.com/TechEden/ExcelKit/releases)。
 
 项目提供网页界面，用户可以上传文件或复用本地缓存，确认 Sheet、列名所在行、拆分字段、拆分值、输出列、公式保留策略、合并排序等设置，然后生成结果文件。核心目标是减少手工筛选、复制、粘贴、另存为，并让处理过程可见、可停止、可复用。
 
@@ -409,7 +408,6 @@ zip -r excelkit-portable-uos-x64.zip excelkit-portable-uos-x64
 ├── tests/
 │   └── test_smoke.py       # 冒烟测试（上传 / 拆分 / 合并 / 授权状态）
 ├── docs/                   # 界面截图
-├── .github/workflows/ci.yml # GitHub Actions CI
 ├── uploads/                # 运行时上传缓存（不提交）
 ├── output/                 # 运行时输出目录（不提交）
 ├── logs/                   # 运行时日志目录（不提交）
@@ -437,7 +435,7 @@ python -m unittest discover -s tests -v
 
 `tests/test_smoke.py` 覆盖：首页 / 拆分 / 合并页面可访问、授权状态接口（体验授权）、非法上传拦截、按分类拆分、固定行数拆分（异步任务）、多表合并（异步任务）。
 
-CI 配置在 `.github/workflows/ci.yml`：每次 push / PR 在 Python 3.9、3.11、3.12 上执行语法检查与冒烟测试。
+可在本地或 CI 环境中执行上述测试命令，建议在 Python 3.9 及以上版本运行。
 
 ## 文件格式说明
 
@@ -462,7 +460,7 @@ CI 配置在 `.github/workflows/ci.yml`：每次 push / PR 在 Python 3.9、3.11
 - **源码同步**：仓库源码已与本地开发版对齐，包含 `core.py`、`excel_utils/`、`routes/`、`templates/`、`static/` 的最新改动及 `CHANGELOG.md`。
 - **新增自检与启动工具**：`_check_env.py`、`体检工具_macOS_Linux.command`、`体检工具_Windows.bat`、`start.sh`。
 - **修复便携构建**：`scripts/build_portable.sh` 已移除不存在的 `config_store/` 复制，并把 `license/public_key.pem` 放入便携包 `data/license/`。
-- **补齐 CI 配置**：新增 `.github/workflows/ci.yml`，使 README 中的 CI 徽章与测试说明对应实际工作流。
+- **测试可复现**：保留 `tests/test_smoke.py`，可在本地直接运行冒烟测试。
 - **安全边界**：`.gitignore` 明确保留 `license/public_key.pem`，同时排除 `dev-tools/`、签名私钥、授权使用记录、日志与所有业务数据文件。
 
 ## 注意事项
